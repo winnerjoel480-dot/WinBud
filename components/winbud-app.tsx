@@ -6,7 +6,6 @@ import {
   ChevronLeft, ChevronRight, Settings as SettingsIcon, X, Zap, ArrowRight, Star, Circle,
   Pencil, Trash2, LogOut, Loader2, PlayCircle, RotateCcw, Compass, Target,
 } from "lucide-react";
-import { BarChart, Bar, ResponsiveContainer, XAxis, YAxis, Cell, Tooltip } from "recharts";
 
 import { createClient } from "@/lib/supabase/client";
 import { getSyllabus, getTopicDetail } from "@/lib/data/syllabus";
@@ -1143,23 +1142,42 @@ function Progress({ t, pct, color, anim, thin }: { t: Theme; pct: number; color:
   );
 }
 function WeekGraph({ t, series, anim, height = 120, showAxis }: { t: Theme; series: { label: string; minutes: number; future: boolean }[]; anim: boolean; height?: number; showAxis?: boolean }) {
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => { setMounted(true); return () => setMounted(false); }, []);
-  const data = series.map((d) => ({ label: d.label, hours: +(d.minutes / 60).toFixed(2), minutes: d.minutes, future: d.future }));
-  const max = Math.max(1, ...data.map((d) => d.hours));
-  if (!mounted) return <div style={{ height }} />;
+  // Pure CSS/flexbox bars — no layout measurement, so this renders reliably
+  // on every device (the previous chart library needed a measured width).
+  const maxMinutes = Math.max(60, ...series.map((d) => d.minutes));
+  const labelH = 18;
+  const valueH = showAxis ? 15 : 0;
+  const barsH = Math.max(20, height - labelH - valueH - 4);
+
   return (
-    <ResponsiveContainer width="100%" height={height}>
-      <BarChart data={data} margin={{ top: 6, right: 4, left: showAxis ? -18 : -34, bottom: 0 }}>
-        <XAxis dataKey="label" tick={{ fill: t.muted, fontSize: 11 }} axisLine={false} tickLine={false} />
-        <YAxis tick={{ fill: t.muted, fontSize: 11 }} axisLine={false} tickLine={false} width={34} domain={[0, Math.ceil(max)]} allowDecimals={false} hide={!showAxis} />
-        <Tooltip cursor={{ fill: t.surface2 }} contentStyle={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 10, color: t.text, fontSize: 12 }}
-          formatter={(v: number | string) => [minutesToHM(Math.round(Number(v) * 60)), "studied"]} />
-        <Bar dataKey="hours" radius={[6, 6, 0, 0]} isAnimationActive={anim}>
-          {data.map((d, i) => (<Cell key={i} fill={d.future ? t.surface2 : d.minutes > 0 ? t.primary : t.border} />))}
-        </Bar>
-      </BarChart>
-    </ResponsiveContainer>
+    <div style={{ display: "flex", alignItems: "flex-end", gap: 6, height, width: "100%" }}>
+      {series.map((d, i) => {
+        const ratio = maxMinutes > 0 ? d.minutes / maxMinutes : 0;
+        const barH = d.minutes > 0 ? Math.max(6, Math.round(ratio * barsH)) : 3;
+        const color = d.future ? t.surface2 : d.minutes > 0 ? t.primary : t.border;
+        return (
+          <div
+            key={i}
+            title={d.minutes > 0 ? `${d.label}: ${minutesToHM(d.minutes)}` : d.label}
+            style={{ flex: 1, minWidth: 0, height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-end" }}
+          >
+            {showAxis && (
+              <div style={{ height: valueH, fontSize: 10, fontWeight: 700, color: d.minutes > 0 ? t.text : "transparent", lineHeight: `${valueH}px` }}>
+                {d.minutes > 0 ? minutesToHM(d.minutes) : "0"}
+              </div>
+            )}
+            <div
+              style={{
+                width: "100%", maxWidth: 34, height: barH, background: color,
+                borderRadius: "6px 6px 2px 2px",
+                transition: anim ? "height .5s cubic-bezier(.2,.8,.2,1)" : "none",
+              }}
+            />
+            <div style={{ height: labelH, fontSize: 11, color: t.muted, lineHeight: `${labelH}px`, fontWeight: 600 }}>{d.label}</div>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 function Stepper({ t, label, value, onChange, step = 1 }: { t: Theme; label: string; value: number; onChange: (v: number) => void; step?: number }) {
