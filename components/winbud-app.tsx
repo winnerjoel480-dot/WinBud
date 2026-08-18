@@ -353,14 +353,19 @@ export default function WinBudApp({ email }: { email: string }) {
           />
         ) : (
           <div key={tab} className={anim ? "wb-screen-in" : ""} style={{ padding: 18 }}>
-            {tab === "home" && dash && (
+            {tab === "home" && (dash ? (
               <HomeScreen
                 {...{ t, card, label, email, dash, settings, anim, nextActions,
                   onQuickRecord: () => setTab("study"), onViewTopic: (id) => setSelectedTopicId(id),
                   onOpenCourse: () => setTab("topics"),
                   onSettings: () => setShowSettings(true), onReview: () => setShowReview(true) }}
               />
-            )}
+            ) : (
+              <div style={{ textAlign: "center", paddingTop: 60, color: t.muted }}>
+                <Loader2 size={24} style={{ animation: "wbSpin 1s linear infinite", color: t.growth, marginBottom: 10 }} />
+                <div style={{ fontSize: 14 }}>Loading dashboard…</div>
+              </div>
+            ))}
             {tab === "study" && (
               <StudyScreen
                 {...{ t, card, label, courses: syllabus?.courses ?? [], activities, busy,
@@ -368,15 +373,30 @@ export default function WinBudApp({ email }: { email: string }) {
                   onRecord: handleRecord, onEdit: (s) => setEditing(s), onDelete: handleDelete }}
               />
             )}
-            {tab === "topics" && syllabus && (
+            {tab === "topics" && (syllabus ? (
               <TopicsScreen {...{ t, card, label, syllabus, onOpen: (id) => setSelectedTopicId(id) }} />
-            )}
-            {tab === "progress" && dash && (
+            ) : (
+              <div style={{ textAlign: "center", paddingTop: 60, color: t.muted }}>
+                <Loader2 size={24} style={{ animation: "wbSpin 1s linear infinite", color: t.growth, marginBottom: 10 }} />
+                <div style={{ fontSize: 14 }}>Loading topics…</div>
+              </div>
+            ))}
+            {tab === "progress" && (dash ? (
               <ProgressScreen {...{ t, card, label, dash, courseProgress, activityBreakdown, anim }} />
-            )}
-            {tab === "bud" && dash && (
+            ) : (
+              <div style={{ textAlign: "center", paddingTop: 60, color: t.muted }}>
+                <Loader2 size={24} style={{ animation: "wbSpin 1s linear infinite", color: t.growth, marginBottom: 10 }} />
+                <div style={{ fontSize: 14 }}>Loading progress…</div>
+              </div>
+            ))}
+            {tab === "bud" && (dash ? (
               <BudScreen {...{ t, card, label, dash, achievements, anim }} />
-            )}
+            ) : (
+              <div style={{ textAlign: "center", paddingTop: 60, color: t.muted }}>
+                <Loader2 size={24} style={{ animation: "wbSpin 1s linear infinite", color: t.growth, marginBottom: 10 }} />
+                <div style={{ fontSize: 14 }}>Loading…</div>
+              </div>
+            ))}
           </div>
         )}
 
@@ -1123,8 +1143,11 @@ function Progress({ t, pct, color, anim, thin }: { t: Theme; pct: number; color:
   );
 }
 function WeekGraph({ t, series, anim, height = 120, showAxis }: { t: Theme; series: { label: string; minutes: number; future: boolean }[]; anim: boolean; height?: number; showAxis?: boolean }) {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => { setMounted(true); return () => setMounted(false); }, []);
   const data = series.map((d) => ({ label: d.label, hours: +(d.minutes / 60).toFixed(2), minutes: d.minutes, future: d.future }));
   const max = Math.max(1, ...data.map((d) => d.hours));
+  if (!mounted) return <div style={{ height }} />;
   return (
     <ResponsiveContainer width="100%" height={height}>
       <BarChart data={data} margin={{ top: 6, right: 4, left: showAxis ? -18 : -34, bottom: 0 }}>
