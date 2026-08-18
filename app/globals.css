@@ -1,0 +1,22 @@
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap');
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* { -webkit-tap-highlight-color: transparent; }
+html, body { padding: 0; margin: 0; }
+button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-visible, a:focus-visible {
+  outline: 2px solid #4DA3FF; outline-offset: 2px;
+}
+.wb-tap { transition: transform .12s ease, filter .12s ease; }
+.wb-tap:active { transform: scale(0.96); filter: brightness(1.08); }
+@keyframes wbIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.wb-screen-in { animation: wbIn .28s ease both; }
+@keyframes wbToast { from { opacity: 0; transform: translate(-50%, 14px); } to { opacity: 1; transform: translate(-50%, 0); } }
+@keyframes wbFloat { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+@keyframes wbGlow { 0%,100% { opacity: .5; } 50% { opacity: 1; } }
+@keyframes wbPop { 0% { transform: scale(.7); opacity: 0; } 60% { transform: scale(1.06); } 100% { transform: scale(1); opacity: 1; } }
+@keyframes wbSpin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .wb-tap, .wb-screen-in { animation: none !important; transition: none !important; }
+}
