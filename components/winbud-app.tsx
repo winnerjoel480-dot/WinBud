@@ -5,6 +5,7 @@ import {
   Home, BookOpen, ListChecks, TrendingUp, Sprout, Plus, Minus, Check,
   ChevronLeft, ChevronRight, Settings as SettingsIcon, X, Zap, ArrowRight, Star, Circle,
   Pencil, Trash2, LogOut, Loader2, PlayCircle, RotateCcw, Compass, Target,
+  CalendarDays, GraduationCap, XCircle, CheckCircle2, CalendarClock, Clipboard,
 } from "lucide-react";
 
 import { createClient } from "@/lib/supabase/client";
@@ -16,6 +17,14 @@ import { getCourseProgress, getActivityBreakdown } from "@/lib/data/progress";
 import { getSettings, updateSettings, getAchievements } from "@/lib/data/settings";
 import { getSessionsForDate, getActivities, type DaySession } from "@/lib/data/sessions";
 import { getNextActions, type NextAction } from "@/lib/data/next-actions";
+import {
+  listLectures, recordLecture, updateLecture, deleteLecture, getAttendanceStats,
+  type LectureRow, type LectureStatus, type AttendanceStats,
+} from "@/lib/data/attendance";
+import {
+  getWeeklyPlan, addPlanItem, togglePlanItem, deletePlanItem, updatePlanItem,
+  weekStartOf, addDaysISO, type PlanItem,
+} from "@/lib/data/plan";
 import { useOnline } from "@/lib/offline/useOnline";
 import { enqueue, outboxCount, flushOutbox, saveSnapshot, loadSnapshot } from "@/lib/offline/outbox";
 import ReviewSheet from "@/components/review-sheet";
@@ -59,7 +68,11 @@ export default function WinBudApp({ email }: { email: string }) {
   const supabase = useMemo(() => createClient(), []);
 
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<"home" | "study" | "topics" | "progress" | "bud">("home");
+  const [tab, setTab] = useState<"home" | "log" | "plan" | "progress" | "bud">("home");
+  const [logSub, setLogSub] = useState<"study" | "attendance">("study");
+  const [planSub, setPlanSub] = useState<"week" | "topics">("week");
+  const [logDate, setLogDate] = useState<string>(() => toDateStr(new Date()));
+  const [planWeekStart, setPlanWeekStart] = useState<string>(() => weekStartOf(toDateStr(new Date())));
   const [themeName, setThemeName] = useState<"dark" | "light">("dark");
   const [reduced, setReduced] = useState(false);
 
@@ -70,11 +83,15 @@ export default function WinBudApp({ email }: { email: string }) {
   const [courseProgress, setCourseProgress] = useState<CourseProgress>([]);
   const [activityBreakdown, setActivityBreakdown] = useState<ActivityBreakdown>([]);
   const [achievements, setAchievements] = useState<Achievements>([]);
-  const [todaySessions, setTodaySessions] = useState<DaySession[]>([]);
+  const [dateSessions, setDateSessions] = useState<DaySession[]>([]);
+  const [dateLectures, setDateLectures] = useState<LectureRow[]>([]);
+  const [attendanceStats, setAttendanceStats] = useState<AttendanceStats | null>(null);
+  const [weekPlan, setWeekPlan] = useState<PlanItem[]>([]);
   const [nextActions, setNextActions] = useState<NextAction[]>([]);
 
   const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null);
   const [editing, setEditing] = useState<DaySession | null>(null);
+  const [editingLecture, setEditingLecture] = useState<LectureRow | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showImport, setShowImport] = useState(false);
   const [toast, setToast] = useState<ToastState>(null);
@@ -87,6 +104,7 @@ export default function WinBudApp({ email }: { email: string }) {
   const t: Theme = THEMES[themeName];
   const anim = !reduced;
   const today = useMemo(() => new Date(), []);
+  const todayISO = useMemo(() => toDateStr(new Date()), []);
 
   const showToast = useCallback((s: ToastState) => {
     setToast(s);
@@ -94,51 +112,67 @@ export default function WinBudApp({ email }: { email: string }) {
   }, []);
 
   const refresh = useCallback(async () => {
-    const [syl, d, ts, cp, ab, ac, na] = await Promise.all([
+    const wkStart = weekStart(new Date());
+    const wkStartISO = toDateStr(wkStart);
+    const [syl, d, ts, cp, ab, ac, na, ls, as_, wp] = await Promise.all([
       getSyllabus(supabase),
       getDashboard(supabase),
-      getSessionsForDate(supabase, toDateStr(new Date())),
+      getSessionsForDate(supabase, logDate),
       getCourseProgress(supabase),
       getActivityBreakdown(supabase),
       getAchievements(supabase),
       getNextActions(supabase),
+      listLectures(supabase, { from: logDate, to: logDate }),
+      getAttendanceStats(supabase, { weekStart: wkStartISO, today: todayISO }),
+      getWeeklyPlan(supabase, planWeekStart),
     ]);
     setSyllabus(syl);
     setDash(d);
-    setTodaySessions(ts);
+    setDateSessions(ts);
     setCourseProgress(cp);
     setActivityBreakdown(ab);
     setAchievements(ac);
     setNextActions(na);
-    void saveSnapshot("core", { syl, d, ts, cp, ab, ac, na });
+    setDateLectures(ls);
+    setAttendanceStats(as_);
+    setWeekPlan(wp);
+    void saveSnapshot("core", { syl, d, ts, cp, ab, ac, na, ls, as_, wp });
     setPending(await outboxCount());
-  }, [supabase]);
+  }, [supabase, logDate, planWeekStart, todayISO]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const [syl, d, st, acts, ts, cp, ab, ac, na] = await Promise.all([
+        const wkStart = weekStart(new Date());
+        const wkStartISO = toDateStr(wkStart);
+        const [syl, d, st, acts, ts, cp, ab, ac, na, ls, as_, wp] = await Promise.all([
           getSyllabus(supabase),
           getDashboard(supabase),
           getSettings(supabase),
           getActivities(supabase),
-          getSessionsForDate(supabase, toDateStr(new Date())),
+          getSessionsForDate(supabase, todayISO),
           getCourseProgress(supabase),
           getActivityBreakdown(supabase),
           getAchievements(supabase),
           getNextActions(supabase),
+          listLectures(supabase, { from: todayISO, to: todayISO }),
+          getAttendanceStats(supabase, { weekStart: wkStartISO, today: todayISO }),
+          getWeeklyPlan(supabase, weekStartOf(todayISO)),
         ]);
         if (cancelled) return;
         setSyllabus(syl);
         setDash(d);
         setSettings(st);
         setActivities(acts);
-        setTodaySessions(ts);
+        setDateSessions(ts);
         setCourseProgress(cp);
         setActivityBreakdown(ab);
         setAchievements(ac);
         setNextActions(na);
+        setDateLectures(ls);
+        setAttendanceStats(as_);
+        setWeekPlan(wp);
         // apply saved preferences
         const sysDark =
           typeof window !== "undefined" &&
@@ -149,19 +183,22 @@ export default function WinBudApp({ email }: { email: string }) {
             (typeof window !== "undefined" &&
               !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches),
         );
-        void saveSnapshot("core", { syl, d, ts, cp, ab, ac, na });
+        void saveSnapshot("core", { syl, d, ts, cp, ab, ac, na, ls, as_, wp });
         void saveSnapshot("meta", { st, acts });
         setPending(await outboxCount());
       } catch (e) {
         console.error(e);
         // offline / network failure — render from the last cached snapshot
         try {
-          const core = await loadSnapshot<{ syl: Syllabus; d: Dash; ts: DaySession[]; cp: CourseProgress; ab: ActivityBreakdown; ac: Achievements; na?: NextAction[] }>("core");
+          const core = await loadSnapshot<{ syl: Syllabus; d: Dash; ts: DaySession[]; cp: CourseProgress; ab: ActivityBreakdown; ac: Achievements; na?: NextAction[]; ls?: LectureRow[]; as_?: AttendanceStats; wp?: PlanItem[] }>("core");
           const meta = await loadSnapshot<{ st: Settings; acts: Activity[] }>("meta");
           if (core && !cancelled) {
-            setSyllabus(core.syl); setDash(core.d); setTodaySessions(core.ts);
+            setSyllabus(core.syl); setDash(core.d); setDateSessions(core.ts);
             setCourseProgress(core.cp); setActivityBreakdown(core.ab); setAchievements(core.ac);
             if (core.na) setNextActions(core.na);
+            if (core.ls) setDateLectures(core.ls);
+            if (core.as_) setAttendanceStats(core.as_);
+            if (core.wp) setWeekPlan(core.wp);
           }
           if (meta && !cancelled) {
             setSettings(meta.st); setActivities(meta.acts);
@@ -178,7 +215,38 @@ export default function WinBudApp({ email }: { email: string }) {
     return () => {
       cancelled = true;
     };
-  }, [supabase]);
+  }, [supabase, todayISO]);
+
+  // Reload date-specific data when the selected log date changes
+  useEffect(() => {
+    if (loading) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const [ts, ls] = await Promise.all([
+          getSessionsForDate(supabase, logDate),
+          listLectures(supabase, { from: logDate, to: logDate }),
+        ]);
+        if (cancelled) return;
+        setDateSessions(ts);
+        setDateLectures(ls);
+      } catch (e) { console.error(e); }
+    })();
+    return () => { cancelled = true; };
+  }, [logDate, supabase, loading]);
+
+  // Reload plan when navigating weeks
+  useEffect(() => {
+    if (loading) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const wp = await getWeeklyPlan(supabase, planWeekStart);
+        if (!cancelled) setWeekPlan(wp);
+      } catch (e) { console.error(e); }
+    })();
+    return () => { cancelled = true; };
+  }, [planWeekStart, supabase, loading]);
 
   // Flush queued offline writes when connectivity returns.
   useEffect(() => {
@@ -215,14 +283,14 @@ export default function WinBudApp({ email }: { email: string }) {
   );
 
   /* ---- actions ---- */
-  const optimisticToday = (id: string, input: RecordSessionInput): DaySession => ({
-    id, date: input.date ? toDateStr(input.date) : toDateStr(new Date()),
+  const optimisticDay = (id: string, input: RecordSessionInput): DaySession => ({
+    id, date: input.date ? toDateStr(input.date) : logDate,
     durationMinutes: input.durationMinutes, notes: input.notes ?? null,
     courseId: input.courseId ?? null, sectionId: input.sectionId ?? null,
     topicId: input.topicId ?? null, activities: input.activities ?? [],
   });
-  const isToday = (input: RecordSessionInput) =>
-    (input.date ? toDateStr(input.date) : toDateStr(new Date())) === toDateStr(new Date());
+  const inputDateMatches = (input: RecordSessionInput, iso: string) =>
+    (input.date ? toDateStr(input.date) : toDateStr(new Date())) === iso;
 
   async function handleRecord(input: RecordSessionInput) {
     setBusy(true);
@@ -237,13 +305,11 @@ export default function WinBudApp({ email }: { email: string }) {
         sub: `${minutesToHM(input.durationMinutes)}${input.courseId ? " · " + courseName(input.courseId) : ""}`,
         xp: res.xp_gained,
       });
-      setTab("home");
     } catch {
       await enqueue({ id: clientId, kind: "record", createdAt: Date.now(), clientId, input });
-      if (isToday(input)) setTodaySessions((prev) => [optimisticToday(clientId, input), ...prev]);
+      if (inputDateMatches(input, logDate)) setDateSessions((prev) => [optimisticDay(clientId, input), ...prev]);
       setPending(await outboxCount());
       showToast({ title: "Saved on this device", sub: "It'll sync when you're back online." });
-      setTab("home");
     } finally {
       setBusy(false);
     }
@@ -260,7 +326,7 @@ export default function WinBudApp({ email }: { email: string }) {
       showToast({ title: "Entry updated", sub: minutesToHM(input.durationMinutes) });
     } catch {
       await enqueue({ id: crypto.randomUUID(), kind: "update", createdAt: Date.now(), sessionId, input });
-      setTodaySessions((prev) => prev.map((s) => (s.id === sessionId ? optimisticToday(sessionId, input) : s)));
+      setDateSessions((prev) => prev.map((s) => (s.id === sessionId ? optimisticDay(sessionId, input) : s)));
       setPending(await outboxCount());
       setEditing(null);
       showToast({ title: "Saved on this device", sub: "It'll sync when you're back online." });
@@ -280,12 +346,99 @@ export default function WinBudApp({ email }: { email: string }) {
       showToast({ title: "Entry removed" });
     } catch {
       await enqueue({ id: crypto.randomUUID(), kind: "delete", createdAt: Date.now(), sessionId });
-      setTodaySessions((prev) => prev.filter((s) => s.id !== sessionId));
+      setDateSessions((prev) => prev.filter((s) => s.id !== sessionId));
       setPending(await outboxCount());
       setEditing(null);
       showToast({ title: "Removed on this device", sub: "It'll sync when you're back online." });
     } finally {
       setBusy(false);
+    }
+  }
+
+  /* ---- attendance handlers ---- */
+  async function handleRecordLecture(input: { course_id: string; status: LectureStatus; notes?: string | null }) {
+    setBusy(true);
+    try {
+      await recordLecture(supabase, { course_id: input.course_id, status: input.status, date: logDate, notes: input.notes });
+      await refresh();
+      showToast({
+        title: input.status === "attended" ? "Marked attended" : input.status === "missed" ? "Marked missed" : "Marked excused",
+        sub: courseName(input.course_id) ?? undefined,
+      });
+    } catch (e) {
+      console.error(e);
+      showToast({ title: "Couldn't save lecture", sub: "Please try again." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleUpdateLecture(id: string, patch: Partial<{ status: LectureStatus; course_id: string; date: string; notes: string | null }>) {
+    setBusy(true);
+    try {
+      await updateLecture(supabase, id, patch);
+      await refresh();
+      setEditingLecture(null);
+      showToast({ title: "Lecture updated" });
+    } catch (e) {
+      console.error(e);
+      showToast({ title: "Couldn't update lecture", sub: "Please try again." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteLecture(id: string) {
+    setBusy(true);
+    try {
+      await deleteLecture(supabase, id);
+      await refresh();
+      setEditingLecture(null);
+      showToast({ title: "Lecture removed" });
+    } catch (e) {
+      console.error(e);
+      showToast({ title: "Couldn't remove lecture", sub: "Please try again." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /* ---- plan handlers ---- */
+  async function handleAddPlanItem(input: { day_of_week: number; title: string; course_id?: string | null; topic_id?: string | null }) {
+    setBusy(true);
+    try {
+      await addPlanItem(supabase, { week_start: planWeekStart, ...input });
+      const wp = await getWeeklyPlan(supabase, planWeekStart);
+      setWeekPlan(wp);
+      showToast({ title: "Added to plan" });
+    } catch (e) {
+      console.error(e);
+      showToast({ title: "Couldn't add item", sub: "Please try again." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTogglePlanItem(id: string, done: boolean) {
+    setWeekPlan((prev) => prev.map((p) => p.id === id ? { ...p, done } : p));  // optimistic
+    try {
+      await togglePlanItem(supabase, id, done);
+    } catch (e) {
+      console.error(e);
+      setWeekPlan((prev) => prev.map((p) => p.id === id ? { ...p, done: !done } : p));
+      showToast({ title: "Couldn't update item", sub: "Please try again." });
+    }
+  }
+
+  async function handleDeletePlanItem(id: string) {
+    setWeekPlan((prev) => prev.filter((p) => p.id !== id));
+    try {
+      await deletePlanItem(supabase, id);
+      showToast({ title: "Removed" });
+    } catch (e) {
+      console.error(e);
+      const wp = await getWeeklyPlan(supabase, planWeekStart);
+      setWeekPlan(wp);
     }
   }
 
@@ -354,9 +507,11 @@ export default function WinBudApp({ email }: { email: string }) {
           <div key={tab} className={anim ? "wb-screen-in" : ""} style={{ padding: 18 }}>
             {tab === "home" && (dash ? (
               <HomeScreen
-                {...{ t, card, label, email, dash, settings, anim, nextActions,
-                  onQuickRecord: () => setTab("study"), onViewTopic: (id) => setSelectedTopicId(id),
-                  onOpenCourse: () => setTab("topics"),
+                {...{ t, card, label, email, dash, settings, anim, attendanceStats, weekPlan,
+                  onQuickRecord: () => { setTab("log"); setLogSub("study"); },
+                  onQuickAttendance: () => { setTab("log"); setLogSub("attendance"); },
+                  onViewTopic: (id) => setSelectedTopicId(id),
+                  onOpenPlan: () => { setTab("plan"); setPlanSub("week"); },
                   onSettings: () => setShowSettings(true), onReview: () => setShowReview(true) }}
               />
             ) : (
@@ -365,23 +520,28 @@ export default function WinBudApp({ email }: { email: string }) {
                 <div style={{ fontSize: 14 }}>Loading dashboard…</div>
               </div>
             ))}
-            {tab === "study" && (
-              <StudyScreen
-                {...{ t, card, label, courses: syllabus?.courses ?? [], activities, busy,
-                  today: todaySessions, courseName, topicTitle, anim,
-                  onRecord: handleRecord, onEdit: (s) => setEditing(s), onDelete: handleDelete }}
+            {tab === "log" && (
+              <LogScreen
+                {...{ t, card, label, sub: logSub, setSub: setLogSub, logDate, setLogDate, todayISO, anim,
+                  courses: syllabus?.courses ?? [], activities, busy,
+                  daySessions: dateSessions, dayLectures: dateLectures,
+                  courseName, topicTitle,
+                  onRecord: handleRecord, onEdit: (s) => setEditing(s), onDelete: handleDelete,
+                  onRecordLecture: handleRecordLecture,
+                  onEditLecture: (l) => setEditingLecture(l), onDeleteLecture: handleDeleteLecture }}
               />
             )}
-            {tab === "topics" && (syllabus ? (
-              <TopicsScreen {...{ t, card, label, syllabus, onOpen: (id) => setSelectedTopicId(id) }} />
-            ) : (
-              <div style={{ textAlign: "center", paddingTop: 60, color: t.muted }}>
-                <Loader2 size={24} style={{ animation: "wbSpin 1s linear infinite", color: t.growth, marginBottom: 10 }} />
-                <div style={{ fontSize: 14 }}>Loading topics…</div>
-              </div>
-            ))}
+            {tab === "plan" && (
+              <PlanScreen
+                {...{ t, card, label, sub: planSub, setSub: setPlanSub, syllabus, anim,
+                  weekStart: planWeekStart, setWeekStart: setPlanWeekStart, todayISO,
+                  items: weekPlan, courses: syllabus?.courses ?? [],
+                  onAdd: handleAddPlanItem, onToggle: handleTogglePlanItem, onDelete: handleDeletePlanItem,
+                  onOpenTopic: (id) => setSelectedTopicId(id) }}
+              />
+            )}
             {tab === "progress" && (dash ? (
-              <ProgressScreen {...{ t, card, label, dash, courseProgress, activityBreakdown, anim }} />
+              <ProgressScreen {...{ t, card, label, dash, courseProgress, activityBreakdown, attendanceStats, anim }} />
             ) : (
               <div style={{ textAlign: "center", paddingTop: 60, color: t.muted }}>
                 <Loader2 size={24} style={{ animation: "wbSpin 1s linear infinite", color: t.growth, marginBottom: 10 }} />
@@ -414,6 +574,12 @@ export default function WinBudApp({ email }: { email: string }) {
             onClose: () => setEditing(null), onSave: handleEditSave, onDelete: handleDelete }}
         />
       )}
+      {editingLecture && (
+        <LectureEditSheet
+          {...{ t, card, label, lecture: editingLecture, courses: syllabus?.courses ?? [], busy,
+            onClose: () => setEditingLecture(null), onSave: handleUpdateLecture, onDelete: handleDeleteLecture }}
+        />
+      )}
       {showSettings && settings && (
         <SettingsSheet
           {...{ t, card, settings, themeName, setThemeName, reduced, setReduced, saveSettings,
@@ -435,12 +601,12 @@ export default function WinBudApp({ email }: { email: string }) {
 /* ============================ Navigation ============================ */
 function BottomNav({ t, tab, anim, active, onSelect }: {
   t: Theme; tab: string; anim: boolean; active: boolean;
-  onSelect: (id: "home" | "study" | "topics" | "progress" | "bud") => void;
+  onSelect: (id: "home" | "log" | "plan" | "progress" | "bud") => void;
 }) {
   const items = [
     { id: "home", label: "Home", Icon: Home },
-    { id: "study", label: "Study", Icon: BookOpen },
-    { id: "topics", label: "Topics", Icon: ListChecks },
+    { id: "log", label: "Log", Icon: BookOpen },
+    { id: "plan", label: "Plan", Icon: CalendarDays },
     { id: "progress", label: "Progress", Icon: TrendingUp },
     { id: "bud", label: "Bud", Icon: Sprout },
   ] as const;
@@ -470,29 +636,44 @@ function BottomNav({ t, tab, anim, active, onSelect }: {
 }
 
 /* ============================ Home ============================ */
-function HomeScreen({ t, card, label, email, dash, settings, anim, nextActions, onQuickRecord, onViewTopic, onOpenCourse, onSettings, onReview }: {
+/* ============================ Home (simplified) ============================ */
+function HomeScreen({ t, card, label, email, dash, settings, anim, attendanceStats, weekPlan, onQuickRecord, onQuickAttendance, onViewTopic, onOpenPlan, onSettings, onReview }: {
   t: Theme; card: React.CSSProperties; label: React.CSSProperties; email: string;
-  dash: Dash; settings: Settings | null; anim: boolean; nextActions: NextAction[];
-  onQuickRecord: () => void; onViewTopic: (id: string) => void; onOpenCourse: (id: string) => void;
+  dash: Dash; settings: Settings | null; anim: boolean;
+  attendanceStats: AttendanceStats | null; weekPlan: PlanItem[];
+  onQuickRecord: () => void; onQuickAttendance: () => void;
+  onViewTopic: (id: string) => void; onOpenPlan: () => void;
   onSettings: () => void; onReview: () => void;
 }) {
-  const targetWeek = (settings?.daily_target_minutes ?? 240) * 7;
-  const minWeek = (settings?.daily_minimum_minutes ?? 180) * 7;
-  const weekState =
-    dash.week_minutes >= targetWeek ? { txt: "Target achieved", c: t.success }
-    : dash.week_minutes >= minWeek ? { txt: "Minimum achieved", c: t.growth }
-    : { txt: "Below your weekly target", c: t.warning };
+  const dailyTarget = settings?.daily_target_minutes ?? 240;
+  const studyPct = Math.min(100, Math.round((dash.today_minutes / dailyTarget) * 100));
+  const today = new Date();
+  const todayDow = today.getDay();
+  const todayPlan = weekPlan.filter((p) => p.day_of_week === todayDow);
+  const todayPlanDone = todayPlan.filter((p) => p.done).length;
+  const attToday = attendanceStats?.week_series.find((d) => d.date === toDateStr(today));
+  const attTodayTotal = (attToday?.attended ?? 0) + (attToday?.missed ?? 0);
+  const streakOn = dash.study_days > 0;
+
+  const hour = today.getHours();
+  const greet = hour < 5 ? "Late night" : hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : hour < 21 ? "Good evening" : "Good night";
+  const nameBit = (email.split("@")[0] || "Scholar").split(".")[0];
 
   return (
     <div>
-      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 18 }}>
+      {/* Header — greeting + level + settings */}
+      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 16 }}>
         <div>
-          <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: -0.3 }}>Hello, Scholar 👋</div>
-          <div style={{ color: t.muted, fontSize: 14 }}>Welcome to WinBud</div>
+          <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: -0.3, textTransform: "capitalize" }}>
+            {greet}, {nameBit} 👋
+          </div>
+          <div style={{ color: t.muted, fontSize: 13, marginTop: 2 }}>
+            {today.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}
+          </div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span style={{ fontSize: 12, fontWeight: 700, color: t.celebration, background: `${t.celebration}1e`, padding: "6px 10px", borderRadius: 999 }}>
-            <Zap size={12} style={{ verticalAlign: -1 }} /> Lv {dash.level} · {dash.xp} XP
+          <span title={`Level ${dash.level}`} style={{ fontSize: 12, fontWeight: 700, color: t.celebration, background: `${t.celebration}1e`, padding: "6px 10px", borderRadius: 999 }}>
+            <Zap size={12} style={{ verticalAlign: -1 }} /> Lv {dash.level}
           </span>
           <button aria-label="Settings" onClick={onSettings} className="wb-tap"
             style={{ background: t.surface2, border: `1px solid ${t.border}`, color: t.text, borderRadius: 12, padding: 8, cursor: "pointer" }}>
@@ -501,97 +682,87 @@ function HomeScreen({ t, card, label, email, dash, settings, anim, nextActions, 
         </div>
       </header>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 12 }}>
-        <div style={card}>
-          <div style={label}>TODAY</div>
-          <BigStat t={t} value={dash.today_minutes ? minutesToHM(dash.today_minutes) : "—"} accent={t.primary} />
-          <div style={{ color: t.muted, fontSize: 12 }}>{dash.today_minutes ? "studied so far" : "No study recorded yet"}</div>
-        </div>
-        <div style={card}>
-          <div style={label}>THIS WEEK</div>
-          <BigStat t={t} value={dash.week_minutes ? minutesToHM(dash.week_minutes) : "—"} accent={t.secondary} />
-          <div style={{ color: weekState.c, fontSize: 12, fontWeight: 600 }}>{weekState.txt}</div>
-        </div>
-      </div>
-
+      {/* Card 1: Today at a glance — study ring + attendance chip + streak */}
       <div style={{ ...card, marginBottom: 12 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-          <div style={label}>THIS WEEK&apos;S STUDY</div>
-          <div style={{ fontSize: 12, color: t.muted }}>{dash.study_days}/7 days</div>
+        <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+          <RingProgress t={t} pct={studyPct} size={92} strokeWidth={9} color={t.primary} anim={anim}
+            label={<div style={{ textAlign: "center" }}>
+              <div style={{ fontSize: 18, fontWeight: 800, color: t.text, lineHeight: 1 }}>{dash.today_minutes ? minutesToHM(dash.today_minutes) : "0h"}</div>
+              <div style={{ fontSize: 10, color: t.muted, marginTop: 2 }}>of {minutesToHM(dailyTarget)}</div>
+            </div>} />
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ ...label, marginBottom: 6 }}>TODAY</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <span style={{ fontSize: 13, color: t.muted }}>
+                  <GraduationCap size={13} style={{ verticalAlign: -2, marginRight: 4 }} />
+                  Lectures
+                </span>
+                <span style={{ fontSize: 13, fontWeight: 700, color: attTodayTotal > 0 ? t.text : t.muted }}>
+                  {attTodayTotal > 0 ? `${attToday?.attended ?? 0}/${attTodayTotal}` : "—"}
+                </span>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <span style={{ fontSize: 13, color: t.muted }}>
+                  <Clipboard size={13} style={{ verticalAlign: -2, marginRight: 4 }} />
+                  Planned
+                </span>
+                <span style={{ fontSize: 13, fontWeight: 700, color: todayPlan.length > 0 ? t.text : t.muted }}>
+                  {todayPlan.length > 0 ? `${todayPlanDone}/${todayPlan.length}` : "None"}
+                </span>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <span style={{ fontSize: 13, color: t.muted }}>
+                  <Zap size={13} style={{ verticalAlign: -2, marginRight: 4 }} />
+                  Streak
+                </span>
+                <span style={{ fontSize: 13, fontWeight: 700, color: streakOn ? t.celebration : t.muted }}>
+                  {dash.study_days} {dash.study_days === 1 ? "day" : "days"}
+                </span>
+              </div>
+            </div>
+          </div>
         </div>
-        <WeekGraph t={t} series={dash.week_series} anim={anim} height={120} />
       </div>
 
-      <div style={{ ...card, marginBottom: 12 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div style={label}>SEMESTER SYLLABUS</div>
-          <div style={{ fontSize: 13, fontWeight: 700, color: t.growth }}>{dash.semester.pct}%</div>
+      {/* Card 2: Next action */}
+      {dash.next_topic ? (
+        <div style={{ ...card, marginBottom: 12, borderColor: `${t.primary}55` }}>
+          <div style={{ ...label, color: t.primary, marginBottom: 6 }}>UP NEXT</div>
+          <div style={{ fontSize: 17, fontWeight: 700, margin: "4px 0 2px" }}>
+            {dash.next_topic.status === "IN_PROGRESS" ? "Continue " : "Start "}{dash.next_topic.title}
+          </div>
+          <div style={{ color: t.muted, fontSize: 13, marginBottom: 12 }}>
+            {dash.next_topic.course}{dash.next_topic.section ? ` · ${dash.next_topic.section}` : ""}
+          </div>
+          <button className="wb-tap" onClick={() => dash.next_topic && onViewTopic(dash.next_topic.id)} style={ghostBtn(t)}>
+            Open topic <ArrowRight size={16} />
+          </button>
         </div>
-        <div style={{ fontSize: 15, fontWeight: 700, margin: "4px 0 10px" }}>
-          {dash.semester.completed}/{dash.semester.total} topics completed
-        </div>
-        <Progress t={t} pct={dash.semester.pct} color={t.growth} anim={anim} />
-      </div>
-
-      <div style={{ ...card, marginBottom: 12, borderColor: `${t.primary}55` }}>
-        <div style={label}>NEXT ACADEMIC ACTION</div>
-        {dash.next_topic ? (
-          <>
-            <div style={{ fontSize: 17, fontWeight: 700, margin: "6px 0 2px" }}>
-              {dash.next_topic.status === "IN_PROGRESS" ? "Continue " : "Start "}{dash.next_topic.title}
-            </div>
-            <div style={{ color: t.muted, fontSize: 13, marginBottom: 12 }}>
-              {dash.next_topic.course}{dash.next_topic.section ? ` · ${dash.next_topic.section}` : ""}
-            </div>
-            <button className="wb-tap" onClick={() => dash.next_topic && onViewTopic(dash.next_topic.id)} style={ghostBtn(t)}>
-              View topic <ArrowRight size={16} />
-            </button>
-          </>
-        ) : (
-          <div style={{ marginTop: 8, color: t.success, fontWeight: 700 }}>
+      ) : (
+        <div style={{ ...card, marginBottom: 12 }}>
+          <div style={{ marginTop: 4, color: t.success, fontWeight: 700 }}>
             <Check size={16} style={{ verticalAlign: -2 }} /> Syllabus complete — outstanding.
           </div>
-        )}
+        </div>
+      )}
+
+      {/* Actions */}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 10 }}>
+        <button className="wb-tap" onClick={onQuickAttendance} style={ghostBtn(t)}>
+          <GraduationCap size={16} /> Log lecture
+        </button>
+        <button className="wb-tap" onClick={onOpenPlan} style={ghostBtn(t)}>
+          <CalendarDays size={16} /> Plan week
+        </button>
       </div>
-
-      {dash.recent.length > 0 && (
-        <div style={{ ...card, marginBottom: 12 }}>
-          <div style={label}>RECENT</div>
-          <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
-            {dash.recent.map((r) => (
-              <div key={r.id} style={{ display: "flex", justifyContent: "space-between", fontSize: 13 }}>
-                <span style={{ color: t.muted }}>{r.topic ?? r.course ?? "Study"}</span>
-                <span style={{ fontWeight: 700 }}>{minutesToHM(r.minutes)}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {nextActions.length > 0 && (
-        <div style={{ ...card, marginBottom: 12 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-            <div style={{ ...label }}>NEXT MOVES</div>
-            <div style={{ fontSize: 11, color: t.muted }}>Based on your progress</div>
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {nextActions.map((a, i) => (
-              <NextActionRow key={`${a.kind}-${i}`} t={t} action={a}
-                onClick={() => {
-                  if (a.topic_id) onViewTopic(a.topic_id);
-                  else if (a.course_id) onOpenCourse(a.course_id);
-                  else onQuickRecord();
-                }} />
-            ))}
-          </div>
-        </div>
-      )}
-
-      <button className="wb-tap" onClick={onReview} style={{ ...ghostBtn(t), marginBottom: 12 }}>
-        <TrendingUp size={16} /> Weekly review
-      </button>
       <button className="wb-tap" onClick={onQuickRecord} style={primaryBtn(t)}>
         <Plus size={20} /> Record study
+      </button>
+
+      {/* Weekly review — subtle secondary */}
+      <button className="wb-tap" onClick={onReview} style={{ ...ghostBtn(t), marginTop: 10, opacity: 0.85 }}>
+        <TrendingUp size={16} /> Weekly review
       </button>
     </div>
   );
@@ -629,24 +800,75 @@ function NextActionRow({ t, action, onClick }: { t: Theme; action: NextAction; o
 }
 
 /* ============================ Study + form ============================ */
-function StudyScreen({ t, card, label, courses, activities, busy, today, courseName, topicTitle, anim, onRecord, onEdit, onDelete }: {
+function StudyScreen({ t, card, label, courses, activities, busy, today, courseName, topicTitle, anim, onRecord, onEdit, onDelete, sessionDate }: {
   t: Theme; card: React.CSSProperties; label: React.CSSProperties; courses: Course[];
   activities: Activity[]; busy: boolean; today: DaySession[];
   courseName: (id: string | null) => string | null; topicTitle: (id: string | null) => string | null;
   anim: boolean; onRecord: (i: RecordSessionInput) => void; onEdit: (s: DaySession) => void; onDelete: (id: string) => void;
+  sessionDate?: string;
 }) {
+  const cumulative = today.reduce((sum, s) => sum + s.durationMinutes, 0);
+  const isFuture = sessionDate ? sessionDate > toDateStr(new Date()) : false;
+
+  // Group entries by course for the "different courses" clarity
+  const grouped = new Map<string, { name: string; minutes: number; count: number; color?: string | null }>();
+  for (const s of today) {
+    const cid = s.courseId ?? "__none__";
+    const name = courseName(s.courseId) ?? "General";
+    const color: string | null = null;
+    const cur = grouped.get(cid) ?? { name, minutes: 0, count: 0, color };
+    cur.minutes += s.durationMinutes;
+    cur.count += 1;
+    grouped.set(cid, cur);
+  }
+  const groupList = Array.from(grouped.values()).sort((a, b) => b.minutes - a.minutes);
+
   return (
     <div>
-      <h1 style={{ fontSize: 22, fontWeight: 800, marginBottom: 2 }}>Record study</h1>
-      <p style={{ color: t.muted, fontSize: 14, marginBottom: 16 }}>Only duration is required. Everything else is optional.</p>
+      {/* Cumulative summary — the "merged daily total" the app promised */}
+      {today.length > 0 && (
+        <div style={{ ...card, marginBottom: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: groupList.length > 1 ? 12 : 0 }}>
+            <div>
+              <div style={label}>DAY TOTAL</div>
+              <div style={{ fontSize: 28, fontWeight: 800, color: t.primary, lineHeight: 1.05, marginTop: 2 }}>{minutesToHM(cumulative)}</div>
+              <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>{today.length} {today.length === 1 ? "entry" : "entries"}</div>
+            </div>
+          </div>
+          {groupList.length > 1 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {groupList.map((g, i) => (
+                <div key={i} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span style={{ width: 8, height: 8, borderRadius: 2, background: g.color ?? t.primary }} />
+                  <span style={{ flex: 1, fontSize: 12, color: t.muted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{g.name}</span>
+                  <span style={{ fontSize: 12, fontWeight: 700 }}>{minutesToHM(g.minutes)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
-      <StudyForm t={t} card={card} label={label} courses={courses} activities={activities} busy={busy}
-        submitLabel="Record study session" onSubmit={onRecord} />
+      {!isFuture && (
+        <StudyForm t={t} card={card} label={label} courses={courses} activities={activities} busy={busy}
+          submitLabel={sessionDate && sessionDate !== toDateStr(new Date()) ? "Add entry for this day" : "Record study session"}
+          onSubmit={onRecord} defaultDate={sessionDate} />
+      )}
+      {isFuture && (
+        <div style={{ ...card, textAlign: "center", padding: "20px 14px" }}>
+          <CalendarClock size={22} style={{ color: t.muted, marginBottom: 6 }} />
+          <div style={{ fontSize: 13, color: t.muted }}>You can&apos;t log study for a future date.</div>
+        </div>
+      )}
 
       <div style={{ marginTop: 22 }}>
-        <div style={{ ...label, marginBottom: 8 }}>TODAY&apos;S ENTRIES</div>
+        <div style={{ ...label, marginBottom: 8 }}>ENTRIES</div>
         {today.length === 0 ? (
-          <div style={{ ...card, color: t.muted, fontSize: 14 }}>No entries yet today. Your first win starts here. 🌱</div>
+          <div style={{ ...card, color: t.muted, fontSize: 14, textAlign: "center", padding: "20px 14px" }}>
+            {sessionDate === toDateStr(new Date()) || !sessionDate
+              ? "No entries yet today. Your first win starts here. 🌱"
+              : "No entries for this day."}
+          </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {today.map((s) => (
@@ -677,14 +899,18 @@ function StudyScreen({ t, card, label, courses, activities, busy, today, courseN
   );
 }
 
-function StudyForm({ t, card, label, courses, activities, busy, submitLabel, initial, onSubmit }: {
+function StudyForm({ t, card, label, courses, activities, busy, submitLabel, initial, onSubmit, defaultDate }: {
   t: Theme; card: React.CSSProperties; label: React.CSSProperties; courses: Course[];
   activities: Activity[]; busy: boolean; submitLabel: string;
   initial?: DaySession; onSubmit: (i: RecordSessionInput) => void;
+  defaultDate?: string;
 }) {
   const [hours, setHours] = useState(initial ? Math.floor(initial.durationMinutes / 60) : 1);
   const [minutes, setMinutes] = useState(initial ? initial.durationMinutes % 60 : 0);
-  const [date, setDate] = useState(initial ? initial.date : toDateStr(new Date()));
+  const [date, setDate] = useState(initial ? initial.date : (defaultDate ?? toDateStr(new Date())));
+  useEffect(() => {
+    if (!initial && defaultDate) setDate(defaultDate);
+  }, [defaultDate, initial]);
   const [courseId, setCourseId] = useState<string>(initial?.courseId ?? "");
   const [sectionId, setSectionId] = useState<string>(initial?.sectionId ?? "");
   const [topicId, setTopicId] = useState<string>(initial?.topicId ?? "");
@@ -880,15 +1106,18 @@ function TopicDetailScreen({ t, card, label, supabase, topicId, course, section,
 }
 
 /* ============================ Progress ============================ */
-function ProgressScreen({ t, card, label, dash, courseProgress, activityBreakdown, anim }: {
+function ProgressScreen({ t, card, label, dash, courseProgress, activityBreakdown, attendanceStats, anim }: {
   t: Theme; card: React.CSSProperties; label: React.CSSProperties; dash: Dash;
-  courseProgress: CourseProgress; activityBreakdown: ActivityBreakdown; anim: boolean;
+  courseProgress: CourseProgress; activityBreakdown: ActivityBreakdown;
+  attendanceStats: AttendanceStats | null; anim: boolean;
 }) {
   const avg = dash.study_days ? Math.round(dash.week_minutes / dash.study_days) : 0;
   const withData = dash.week_series.filter((d) => !d.future);
   const best = [...withData].sort((a, b) => b.minutes - a.minutes)[0];
   const worst = [...withData].sort((a, b) => a.minutes - b.minutes)[0];
   const maxAct = Math.max(1, ...activityBreakdown.map((a) => a.count));
+
+  const hasAttendance = attendanceStats && attendanceStats.overall.total > 0;
 
   return (
     <div>
@@ -905,6 +1134,73 @@ function ProgressScreen({ t, card, label, dash, courseProgress, activityBreakdow
         <Stat t={t} card={card} label={label} k="Study days" v={`${dash.study_days}/7`} c={t.growth} />
         <Stat t={t} card={card} label={label} k="Topics completed" v={`${dash.semester.completed}`} c={t.celebration} />
       </div>
+
+      {/* Attendance panel — separate from study, but contrast side-by-side */}
+      {hasAttendance && (
+        <div style={{ ...card, marginBottom: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+            <div style={label}>ATTENDANCE</div>
+            <div style={{ fontSize: 12, color: t.muted }}>{attendanceStats!.overall.attended + attendanceStats!.overall.missed} lectures logged</div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+            <RingProgress t={t} pct={attendanceStats!.overall.pct} size={92} strokeWidth={9}
+              color={attendanceStats!.overall.pct >= 75 ? t.success : t.warning} anim={anim}
+              label={<div style={{ textAlign: "center" }}>
+                <div style={{ fontSize: 22, fontWeight: 800, lineHeight: 1 }}>{attendanceStats!.overall.pct}%</div>
+                <div style={{ fontSize: 10, color: t.muted, marginTop: 2 }}>overall</div>
+              </div>} />
+            <div style={{ flex: 1, display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
+              <MiniStat t={t} label="Attended" value={String(attendanceStats!.overall.attended)} color={t.success} Icon={CheckCircle2} />
+              <MiniStat t={t} label="Missed" value={String(attendanceStats!.overall.missed)} color={t.warning} Icon={XCircle} />
+              <MiniStat t={t} label="Excused" value={String(attendanceStats!.overall.excused)} color={t.muted} Icon={Circle} />
+            </div>
+          </div>
+          {attendanceStats!.by_course.length > 0 && (
+            <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+              {attendanceStats!.by_course.map((c) => (
+                <div key={c.course_id}>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 4 }}>
+                    <span style={{ fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{c.course_name}</span>
+                    <span style={{ color: t.muted, marginLeft: 8, flexShrink: 0 }}>{c.attended}/{c.attended + c.missed} · {c.pct}%</span>
+                  </div>
+                  <Progress t={t} pct={c.pct} color={c.pct >= 75 ? t.success : t.warning} anim={anim} thin />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Attendance vs Study contrast — this week */}
+      {hasAttendance && attendanceStats!.week_series.some((d) => d.attended + d.missed > 0) && (
+        <div style={{ ...card, marginBottom: 12 }}>
+          <div style={label}>ATTENDANCE vs STUDY · THIS WEEK</div>
+          <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 10 }}>
+            {dash.week_series.map((studyDay, i) => {
+              const attDay = attendanceStats!.week_series[i];
+              const eligible = (attDay?.attended ?? 0) + (attDay?.missed ?? 0);
+              const attPct = eligible > 0 ? Math.round(((attDay?.attended ?? 0) / eligible) * 100) : 0;
+              return (
+                <div key={i} style={{ display: "grid", gridTemplateColumns: "36px 1fr 1fr", gap: 10, alignItems: "center" }}>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: studyDay.future ? t.muted : t.text }}>{studyDay.label}</div>
+                  <div>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: t.muted, marginBottom: 3 }}>
+                      <span>Study</span><span>{studyDay.minutes > 0 ? minutesToHM(studyDay.minutes) : "—"}</span>
+                    </div>
+                    <Progress t={t} pct={Math.min(100, Math.round((studyDay.minutes / 240) * 100))} color={t.primary} anim={anim} thin />
+                  </div>
+                  <div>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: t.muted, marginBottom: 3 }}>
+                      <span>Attend.</span><span>{eligible > 0 ? `${attDay.attended}/${eligible}` : "—"}</span>
+                    </div>
+                    <Progress t={t} pct={attPct} color={attPct >= 75 ? t.success : t.warning} anim={anim} thin />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {dash.week_minutes > 0 && best && worst && (
         <div style={{ ...card, marginBottom: 12 }}>
@@ -1122,6 +1418,607 @@ function TargetRow({ t, label, value, onChange }: { t: Theme; label: string; val
       </div>
     </div>
   );
+}
+
+/* ============================ Log tab (Study | Attendance) ============================ */
+function LogScreen({ t, card, label, sub, setSub, logDate, setLogDate, todayISO, anim, courses, activities, busy, daySessions, dayLectures, courseName, topicTitle, onRecord, onEdit, onDelete, onRecordLecture, onEditLecture, onDeleteLecture }: {
+  t: Theme; card: React.CSSProperties; label: React.CSSProperties;
+  sub: "study" | "attendance"; setSub: (s: "study" | "attendance") => void;
+  logDate: string; setLogDate: (d: string) => void; todayISO: string; anim: boolean;
+  courses: Course[]; activities: Activity[]; busy: boolean;
+  daySessions: DaySession[]; dayLectures: LectureRow[];
+  courseName: (id: string | null) => string | null; topicTitle: (id: string | null) => string | null;
+  onRecord: (input: RecordSessionInput) => void;
+  onEdit: (s: DaySession) => void; onDelete: (id: string) => void;
+  onRecordLecture: (input: { course_id: string; status: LectureStatus; notes?: string | null }) => void;
+  onEditLecture: (l: LectureRow) => void; onDeleteLecture: (id: string) => void;
+}) {
+  return (
+    <div>
+      <div style={{ marginBottom: 14 }}>
+        <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: -0.3 }}>Log</div>
+        <div style={{ color: t.muted, fontSize: 13, marginTop: 2 }}>Record what you did.</div>
+      </div>
+
+      <SegmentedControl t={t} anim={anim} value={sub} onChange={(v) => setSub(v as "study" | "attendance")}
+        options={[
+          { value: "study", label: "Study", Icon: BookOpen },
+          { value: "attendance", label: "Attendance", Icon: GraduationCap },
+        ]} />
+
+      <div style={{ marginTop: 12, marginBottom: 12 }}>
+        <DatePillRow t={t} value={logDate} onChange={setLogDate} todayISO={todayISO} anim={anim} />
+      </div>
+
+      {sub === "study" ? (
+        <StudyScreen {...{ t, card, label, courses, activities, busy, today: daySessions, courseName, topicTitle, anim, onRecord, onEdit, onDelete, sessionDate: logDate }} />
+      ) : (
+        <AttendanceScreen {...{ t, card, label, courses, busy, logDate, todayISO, dayLectures, courseName, onRecordLecture, onEditLecture, onDeleteLecture, anim }} />
+      )}
+    </div>
+  );
+}
+
+function AttendanceScreen({ t, card, label, courses, busy, logDate, todayISO, dayLectures, courseName, onRecordLecture, onEditLecture, onDeleteLecture, anim }: {
+  t: Theme; card: React.CSSProperties; label: React.CSSProperties;
+  courses: Course[]; busy: boolean; logDate: string; todayISO: string;
+  dayLectures: LectureRow[]; courseName: (id: string | null) => string | null;
+  onRecordLecture: (input: { course_id: string; status: LectureStatus; notes?: string | null }) => void;
+  onEditLecture: (l: LectureRow) => void; onDeleteLecture: (id: string) => void;
+  anim: boolean;
+}) {
+  const [selectedCourse, setSelectedCourse] = useState<string>(courses[0]?.id ?? "");
+  useEffect(() => { if (!selectedCourse && courses[0]) setSelectedCourse(courses[0].id); }, [courses, selectedCourse]);
+
+  if (courses.length === 0) {
+    return (
+      <div style={{ ...card, textAlign: "center", padding: "28px 18px" }}>
+        <GraduationCap size={28} style={{ color: t.muted, marginBottom: 8 }} />
+        <div style={{ fontSize: 14, color: t.muted }}>Import a syllabus first to log lectures per course.</div>
+      </div>
+    );
+  }
+
+  const attended = dayLectures.filter((l) => l.status === "attended").length;
+  const missed = dayLectures.filter((l) => l.status === "missed").length;
+  const excused = dayLectures.filter((l) => l.status === "excused").length;
+  const total = dayLectures.length;
+  const pct = attended + missed > 0 ? Math.round((attended / (attended + missed)) * 100) : 0;
+
+  const canLog = logDate <= todayISO;
+
+  return (
+    <div>
+      {/* Today's snapshot */}
+      <div style={{ ...card, marginBottom: 12 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+          <div style={label}>{logDate === todayISO ? "TODAY" : "THIS DAY"}</div>
+          <div style={{ fontSize: 13, fontWeight: 700, color: attended + missed > 0 ? t.text : t.muted }}>
+            {total > 0 ? `${total} logged` : "None yet"}
+          </div>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginTop: 8 }}>
+          <MiniStat t={t} label="Attended" value={String(attended)} color={t.success} Icon={CheckCircle2} />
+          <MiniStat t={t} label="Missed" value={String(missed)} color={t.warning} Icon={XCircle} />
+          <MiniStat t={t} label="Excused" value={String(excused)} color={t.muted} Icon={Circle} />
+        </div>
+        {attended + missed > 0 && (
+          <div style={{ marginTop: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+              <span style={{ fontSize: 12, color: t.muted }}>Attendance this day</span>
+              <span style={{ fontSize: 12, fontWeight: 700, color: pct >= 75 ? t.success : pct >= 50 ? t.warning : t.warning }}>{pct}%</span>
+            </div>
+            <Progress t={t} pct={pct} color={pct >= 75 ? t.success : t.warning} anim={anim} />
+          </div>
+        )}
+      </div>
+
+      {/* Quick logger */}
+      {canLog && (
+        <div style={{ ...card, marginBottom: 12 }}>
+          <div style={label}>QUICK LOG</div>
+          <div style={{ marginTop: 8, marginBottom: 12 }}>
+            <div style={{ fontSize: 12, color: t.muted, marginBottom: 6 }}>Course</div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {courses.map((c) => (
+                <button key={c.id} onClick={() => setSelectedCourse(c.id)} className="wb-tap"
+                  style={selChip(t, selectedCourse === c.id)}>
+                  {c.name}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+            <button className="wb-tap" disabled={!selectedCourse || busy}
+              onClick={() => selectedCourse && onRecordLecture({ course_id: selectedCourse, status: "attended" })}
+              style={statusBtn(t, t.success)}>
+              <CheckCircle2 size={16} /> Attended
+            </button>
+            <button className="wb-tap" disabled={!selectedCourse || busy}
+              onClick={() => selectedCourse && onRecordLecture({ course_id: selectedCourse, status: "missed" })}
+              style={statusBtn(t, t.warning)}>
+              <XCircle size={16} /> Missed
+            </button>
+            <button className="wb-tap" disabled={!selectedCourse || busy}
+              onClick={() => selectedCourse && onRecordLecture({ course_id: selectedCourse, status: "excused" })}
+              style={statusBtn(t, t.muted)}>
+              <Circle size={16} /> Excused
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Entries list */}
+      <div style={{ ...card }}>
+        <div style={label}>ENTRIES</div>
+        {dayLectures.length === 0 ? (
+          <div style={{ marginTop: 12, color: t.muted, fontSize: 13, textAlign: "center", padding: "16px 0" }}>
+            No lectures logged for this day.
+          </div>
+        ) : (
+          <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
+            {dayLectures.map((l) => (
+              <div key={l.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", background: t.surface2, borderRadius: 12 }}>
+                <span style={{ width: 28, height: 28, display: "grid", placeItems: "center", borderRadius: 8, background: `${l.status === "attended" ? t.success : l.status === "missed" ? t.warning : t.muted}22`, color: l.status === "attended" ? t.success : l.status === "missed" ? t.warning : t.muted }}>
+                  {l.status === "attended" ? <CheckCircle2 size={16} /> : l.status === "missed" ? <XCircle size={16} /> : <Circle size={16} />}
+                </span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 14, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {courseName(l.course_id) ?? "Course"}
+                  </div>
+                  <div style={{ fontSize: 11, color: t.muted, textTransform: "capitalize" }}>{l.status}</div>
+                </div>
+                <button className="wb-tap" onClick={() => onEditLecture(l)} aria-label="Edit"
+                  style={{ background: "transparent", border: `1px solid ${t.border}`, borderRadius: 8, color: t.muted, padding: 6, cursor: "pointer" }}>
+                  <Pencil size={14} />
+                </button>
+                <button className="wb-tap" onClick={() => onDeleteLecture(l.id)} aria-label="Delete"
+                  style={{ background: "transparent", border: `1px solid ${t.border}`, borderRadius: 8, color: t.muted, padding: 6, cursor: "pointer" }}>
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ============================ Plan tab (Week | Topics) ============================ */
+function PlanScreen({ t, card, label, sub, setSub, syllabus, anim, weekStart, setWeekStart, todayISO, items, courses, onAdd, onToggle, onDelete, onOpenTopic }: {
+  t: Theme; card: React.CSSProperties; label: React.CSSProperties;
+  sub: "week" | "topics"; setSub: (s: "week" | "topics") => void;
+  syllabus: Syllabus | null; anim: boolean;
+  weekStart: string; setWeekStart: (d: string) => void; todayISO: string;
+  items: PlanItem[]; courses: Course[];
+  onAdd: (input: { day_of_week: number; title: string; course_id?: string | null; topic_id?: string | null }) => void;
+  onToggle: (id: string, done: boolean) => void; onDelete: (id: string) => void;
+  onOpenTopic: (id: string) => void;
+}) {
+  return (
+    <div>
+      <div style={{ marginBottom: 14 }}>
+        <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: -0.3 }}>Plan</div>
+        <div style={{ color: t.muted, fontSize: 13, marginTop: 2 }}>Set the week. Follow the plan.</div>
+      </div>
+
+      <SegmentedControl t={t} anim={anim} value={sub} onChange={(v) => setSub(v as "week" | "topics")}
+        options={[
+          { value: "week", label: "This week", Icon: CalendarClock },
+          { value: "topics", label: "Topics", Icon: ListChecks },
+        ]} />
+
+      <div style={{ height: 12 }} />
+
+      {sub === "week" ? (
+        <WeekPlanScreen {...{ t, card, label, weekStart, setWeekStart, todayISO, items, courses, syllabus, onAdd, onToggle, onDelete, anim }} />
+      ) : syllabus ? (
+        <TopicsScreen {...{ t, card, label, syllabus, onOpen: onOpenTopic }} />
+      ) : (
+        <div style={{ textAlign: "center", padding: 40, color: t.muted }}>Loading topics…</div>
+      )}
+    </div>
+  );
+}
+
+function WeekPlanScreen({ t, card, label, weekStart, setWeekStart, todayISO, items, courses, syllabus, onAdd, onToggle, onDelete, anim }: {
+  t: Theme; card: React.CSSProperties; label: React.CSSProperties;
+  weekStart: string; setWeekStart: (d: string) => void; todayISO: string;
+  items: PlanItem[]; courses: Course[]; syllabus: Syllabus | null;
+  onAdd: (input: { day_of_week: number; title: string; course_id?: string | null; topic_id?: string | null }) => void;
+  onToggle: (id: string, done: boolean) => void; onDelete: (id: string) => void;
+  anim: boolean;
+}) {
+  const [addingDow, setAddingDow] = useState<number | null>(null);
+  const dayLabels = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const dayFull = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const todayDow = new Date(todayISO + "T00:00:00").getDay();
+  const thisWeekStart = weekStartOf(todayISO);
+  const isCurrentWeek = weekStart === thisWeekStart;
+
+  const goPrev = () => setWeekStart(addDaysISO(weekStart, -7));
+  const goNext = () => setWeekStart(addDaysISO(weekStart, 7));
+  const goToday = () => setWeekStart(thisWeekStart);
+
+  const totalCount = items.length;
+  const doneCount = items.filter((i) => i.done).length;
+  const pct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
+
+  const weekLabel = (() => {
+    const s = new Date(weekStart + "T00:00:00");
+    const e = new Date(weekStart + "T00:00:00");
+    e.setDate(s.getDate() + 6);
+    const sameMonth = s.getMonth() === e.getMonth();
+    const fmt = (d: Date) => d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    return sameMonth ? `${s.toLocaleDateString(undefined, { month: "short" })} ${s.getDate()}–${e.getDate()}` : `${fmt(s)} – ${fmt(e)}`;
+  })();
+
+  return (
+    <div>
+      {/* Week navigator */}
+      <div style={{ ...card, marginBottom: 12 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <button className="wb-tap" onClick={goPrev} aria-label="Previous week"
+            style={{ background: t.surface2, border: `1px solid ${t.border}`, color: t.text, borderRadius: 12, padding: 8, cursor: "pointer" }}>
+            <ChevronLeft size={16} />
+          </button>
+          <div style={{ textAlign: "center", flex: 1 }}>
+            <div style={{ fontSize: 15, fontWeight: 800 }}>{weekLabel}</div>
+            <div style={{ fontSize: 11, color: isCurrentWeek ? t.growth : t.muted, fontWeight: 600 }}>
+              {isCurrentWeek ? "This week" : (weekStart > thisWeekStart ? "Upcoming" : "Past week")}
+            </div>
+          </div>
+          <button className="wb-tap" onClick={goNext} aria-label="Next week"
+            style={{ background: t.surface2, border: `1px solid ${t.border}`, color: t.text, borderRadius: 12, padding: 8, cursor: "pointer" }}>
+            <ChevronRight size={16} />
+          </button>
+        </div>
+        {totalCount > 0 && (
+          <div style={{ marginTop: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+              <span style={{ fontSize: 12, color: t.muted }}>{doneCount} of {totalCount} done</span>
+              <span style={{ fontSize: 12, fontWeight: 700, color: t.growth }}>{pct}%</span>
+            </div>
+            <Progress t={t} pct={pct} color={t.growth} anim={anim} />
+          </div>
+        )}
+        {!isCurrentWeek && (
+          <button className="wb-tap" onClick={goToday} style={{ ...ghostBtn(t), marginTop: 10 }}>
+            <RotateCcw size={14} /> Back to this week
+          </button>
+        )}
+      </div>
+
+      {/* Empty state */}
+      {items.length === 0 && (
+        <div style={{ ...card, marginBottom: 12, textAlign: "center", padding: "24px 18px" }}>
+          <CalendarClock size={28} style={{ color: t.muted, marginBottom: 8 }} />
+          <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 4 }}>Plan your week</div>
+          <div style={{ fontSize: 13, color: t.muted, marginBottom: 12 }}>
+            Tap a day below to add topics you plan to study.
+          </div>
+        </div>
+      )}
+
+      {/* Day cards */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {[0, 1, 2, 3, 4, 5, 6].map((dow) => {
+          const date = addDaysISO(weekStart, dow);
+          const dayItems = items.filter((i) => i.day_of_week === dow);
+          const isToday = date === todayISO;
+          const isPast = date < todayISO;
+          const dayDone = dayItems.filter((i) => i.done).length;
+
+          return (
+            <div key={dow} style={{ ...card, padding: 14, borderColor: isToday ? `${t.primary}55` : t.border }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: dayItems.length > 0 || addingDow === dow ? 10 : 0 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <div style={{ width: 36, height: 36, borderRadius: 10, background: isToday ? `${t.primary}22` : t.surface2, display: "grid", placeItems: "center" }}>
+                    <div style={{ fontSize: 10, color: isToday ? t.primary : t.muted, fontWeight: 700, lineHeight: 1 }}>{dayLabels[dow]}</div>
+                    <div style={{ fontSize: 13, fontWeight: 800, color: isToday ? t.primary : t.text, lineHeight: 1, marginTop: 2 }}>{new Date(date + "T00:00:00").getDate()}</div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 14, fontWeight: 700 }}>{dayFull[dow]}</div>
+                    <div style={{ fontSize: 11, color: t.muted }}>
+                      {dayItems.length === 0 ? "No plans" : `${dayDone}/${dayItems.length} done`}
+                    </div>
+                  </div>
+                </div>
+                <button className="wb-tap" onClick={() => setAddingDow(addingDow === dow ? null : dow)} aria-label="Add plan item"
+                  style={{ background: addingDow === dow ? `${t.primary}22` : t.surface2, color: addingDow === dow ? t.primary : t.text, border: `1px solid ${t.border}`, borderRadius: 10, padding: 8, cursor: "pointer" }}>
+                  {addingDow === dow ? <X size={16} /> : <Plus size={16} />}
+                </button>
+              </div>
+
+              {/* Items */}
+              {dayItems.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {dayItems.map((i) => (
+                    <PlanItemRow key={i.id} t={t} item={i} onToggle={onToggle} onDelete={onDelete} isPast={isPast && !i.done} />
+                  ))}
+                </div>
+              )}
+
+              {/* Add form */}
+              {addingDow === dow && (
+                <AddPlanItemForm t={t} courses={courses} syllabus={syllabus} onAdd={(input) => { onAdd({ day_of_week: dow, ...input }); setAddingDow(null); }} onCancel={() => setAddingDow(null)} />
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function PlanItemRow({ t, item, onToggle, onDelete, isPast }: {
+  t: Theme; item: PlanItem;
+  onToggle: (id: string, done: boolean) => void; onDelete: (id: string) => void;
+  isPast: boolean;
+}) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 10px", background: t.surface2, borderRadius: 10 }}>
+      <button className="wb-tap" onClick={() => onToggle(item.id, !item.done)} aria-label={item.done ? "Mark undone" : "Mark done"}
+        style={{ width: 22, height: 22, borderRadius: 7, border: `1.5px solid ${item.done ? t.growth : t.border}`, background: item.done ? t.growth : "transparent", display: "grid", placeItems: "center", cursor: "pointer", padding: 0 }}>
+        {item.done && <Check size={14} color={t.bg} strokeWidth={3} />}
+      </button>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontSize: 13, fontWeight: 600, color: item.done ? t.muted : t.text, textDecoration: item.done ? "line-through" : "none", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          {item.title}
+        </div>
+        {isPast && !item.done && (
+          <div style={{ fontSize: 10, color: t.warning, fontWeight: 600, marginTop: 2 }}>Overdue</div>
+        )}
+      </div>
+      <button className="wb-tap" onClick={() => onDelete(item.id)} aria-label="Remove"
+        style={{ background: "transparent", border: "none", color: t.muted, padding: 4, cursor: "pointer" }}>
+        <Trash2 size={13} />
+      </button>
+    </div>
+  );
+}
+
+function AddPlanItemForm({ t, courses, syllabus, onAdd, onCancel }: {
+  t: Theme; courses: Course[]; syllabus: Syllabus | null;
+  onAdd: (input: { title: string; course_id?: string | null; topic_id?: string | null }) => void;
+  onCancel: () => void;
+}) {
+  const [mode, setMode] = useState<"topic" | "custom">("topic");
+  const [courseId, setCourseId] = useState<string>(courses[0]?.id ?? "");
+  const [topicId, setTopicId] = useState<string>("");
+  const [custom, setCustom] = useState("");
+
+  useEffect(() => { setTopicId(""); }, [courseId]);
+
+  const topicsForCourse = syllabus?.courses.find((c) => c.id === courseId)?.topics ?? [];
+  const inputStyle: React.CSSProperties = {
+    width: "100%", padding: "10px 12px", borderRadius: 10, background: t.bg,
+    border: `1px solid ${t.border}`, color: t.text, fontSize: 14, boxSizing: "border-box",
+  };
+
+  const submit = () => {
+    if (mode === "topic" && topicId) {
+      const topic = topicsForCourse.find((tp) => tp.id === topicId);
+      if (topic) onAdd({ title: topic.title, course_id: courseId, topic_id: topicId });
+    } else if (mode === "custom" && custom.trim()) {
+      onAdd({ title: custom.trim(), course_id: courseId || null });
+    }
+  };
+
+  return (
+    <div style={{ marginTop: 10, padding: 12, background: t.bg, borderRadius: 12, border: `1px solid ${t.border}` }}>
+      <div style={{ display: "flex", gap: 4, marginBottom: 10, background: t.surface2, padding: 3, borderRadius: 10 }}>
+        <button className="wb-tap" onClick={() => setMode("topic")} style={{ flex: 1, padding: "6px 10px", background: mode === "topic" ? t.surface : "transparent", border: "none", borderRadius: 8, fontSize: 12, fontWeight: 700, color: mode === "topic" ? t.text : t.muted, cursor: "pointer" }}>From topic</button>
+        <button className="wb-tap" onClick={() => setMode("custom")} style={{ flex: 1, padding: "6px 10px", background: mode === "custom" ? t.surface : "transparent", border: "none", borderRadius: 8, fontSize: 12, fontWeight: 700, color: mode === "custom" ? t.text : t.muted, cursor: "pointer" }}>Custom</button>
+      </div>
+
+      {courses.length > 0 && (
+        <select value={courseId} onChange={(e) => setCourseId(e.target.value)} style={{ ...inputStyle, marginBottom: 8 }}>
+          <option value="">— Choose course —</option>
+          {courses.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+      )}
+
+      {mode === "topic" ? (
+        <select value={topicId} onChange={(e) => setTopicId(e.target.value)} style={inputStyle} disabled={!courseId}>
+          <option value="">— Choose topic —</option>
+          {topicsForCourse.map((tp) => <option key={tp.id} value={tp.id}>{tp.title}</option>)}
+        </select>
+      ) : (
+        <input value={custom} onChange={(e) => setCustom(e.target.value)} placeholder="e.g. Review antibiotics chapter 5" style={inputStyle} />
+      )}
+
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 10 }}>
+        <button className="wb-tap" onClick={onCancel} style={ghostBtn(t)}>Cancel</button>
+        <button className="wb-tap" onClick={submit} disabled={mode === "topic" ? !topicId : !custom.trim()} style={primaryBtn(t)}>
+          <Plus size={16} /> Add
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ============================ Lecture edit sheet ============================ */
+function LectureEditSheet({ t, card, label, lecture, courses, busy, onClose, onSave, onDelete }: {
+  t: Theme; card: React.CSSProperties; label: React.CSSProperties;
+  lecture: LectureRow; courses: Course[]; busy: boolean;
+  onClose: () => void;
+  onSave: (id: string, patch: Partial<{ status: LectureStatus; course_id: string; date: string; notes: string | null }>) => void;
+  onDelete: (id: string) => void;
+}) {
+  const [status, setStatus] = useState<LectureStatus>(lecture.status);
+  const [courseId, setCourseId] = useState<string>(lecture.course_id);
+  const [date, setDate] = useState<string>(lecture.date);
+  const [notes, setNotes] = useState<string>(lecture.notes ?? "");
+  const inputStyle: React.CSSProperties = {
+    width: "100%", padding: "12px 14px", borderRadius: 12, background: t.surface,
+    border: `1px solid ${t.border}`, color: t.text, fontSize: 15, boxSizing: "border-box",
+  };
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", zIndex: 40, display: "flex", alignItems: "flex-end", justifyContent: "center" }} onClick={onClose}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: t.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, width: "100%", maxWidth: 480, padding: 22, maxHeight: "90vh", overflowY: "auto" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+          <div style={{ fontSize: 18, fontWeight: 800 }}>Edit lecture</div>
+          <button className="wb-tap" onClick={onClose} aria-label="Close"
+            style={{ background: t.surface2, border: `1px solid ${t.border}`, color: t.text, borderRadius: 12, padding: 8, cursor: "pointer" }}>
+            <X size={18} />
+          </button>
+        </div>
+
+        <div style={{ marginBottom: 14 }}>
+          <div style={{ ...label, marginBottom: 6 }}>COURSE</div>
+          <select value={courseId} onChange={(e) => setCourseId(e.target.value)} style={inputStyle}>
+            {courses.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </div>
+
+        <div style={{ marginBottom: 14 }}>
+          <div style={{ ...label, marginBottom: 6 }}>DATE</div>
+          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={inputStyle} />
+        </div>
+
+        <div style={{ marginBottom: 14 }}>
+          <div style={{ ...label, marginBottom: 6 }}>STATUS</div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+            <button className="wb-tap" onClick={() => setStatus("attended")} style={selChip(t, status === "attended", t.success)}>Attended</button>
+            <button className="wb-tap" onClick={() => setStatus("missed")} style={selChip(t, status === "missed", t.warning)}>Missed</button>
+            <button className="wb-tap" onClick={() => setStatus("excused")} style={selChip(t, status === "excused", t.muted)}>Excused</button>
+          </div>
+        </div>
+
+        <div style={{ marginBottom: 20 }}>
+          <div style={{ ...label, marginBottom: 6 }}>NOTES · optional</div>
+          <textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Any details worth remembering"
+            style={{ ...inputStyle, minHeight: 72, resize: "vertical" }} />
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: 10 }}>
+          <button className="wb-tap" onClick={() => onDelete(lecture.id)} disabled={busy}
+            style={{ ...ghostBtn(t), color: t.warning, borderColor: `${t.warning}55` }}>
+            <Trash2 size={16} /> Delete
+          </button>
+          <button className="wb-tap" onClick={() => onSave(lecture.id, { status, course_id: courseId, date, notes: notes.trim() || null })}
+            disabled={busy || !courseId} style={primaryBtn(t)}>
+            {busy ? <Loader2 size={18} style={{ animation: "wbSpin 1s linear infinite" }} /> : <Check size={18} />} Save
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ============================ Shared UI ============================ */
+function SegmentedControl<T extends string>({ t, anim, value, onChange, options }: {
+  t: Theme; anim: boolean; value: T; onChange: (v: T) => void;
+  options: { value: T; label: string; Icon?: React.ComponentType<any> }[];
+}) {
+  return (
+    <div role="tablist" style={{ display: "flex", background: t.surface2, padding: 4, borderRadius: 14, gap: 4 }}>
+      {options.map((o) => {
+        const on = value === o.value;
+        return (
+          <button key={o.value} role="tab" aria-selected={on} onClick={() => onChange(o.value)} className="wb-tap"
+            style={{ flex: 1, padding: "10px 8px", borderRadius: 10, border: "none",
+              background: on ? t.surface : "transparent", color: on ? t.text : t.muted,
+              fontWeight: on ? 700 : 500, fontSize: 13, cursor: "pointer",
+              display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
+              boxShadow: on ? `0 2px 8px ${t.bg}88` : "none",
+              transition: anim ? "background .2s, color .2s" : "none" }}>
+            {o.Icon && <o.Icon size={14} />} {o.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function DatePillRow({ t, value, onChange, todayISO, anim }: {
+  t: Theme; value: string; onChange: (d: string) => void; todayISO: string; anim: boolean;
+}) {
+  // Show last 5 days + today; picker for older
+  const today = new Date(todayISO + "T00:00:00");
+  const days: { iso: string; label: string; sub: string }[] = [];
+  for (let i = 4; i >= 0; i--) {
+    const d = new Date(today);
+    d.setDate(today.getDate() - i);
+    const iso = toDateStr(d);
+    const isToday = iso === todayISO;
+    const isYesterday = i === 1;
+    days.push({
+      iso,
+      label: isToday ? "Today" : isYesterday ? "Yest" : d.toLocaleDateString(undefined, { weekday: "short" }),
+      sub: String(d.getDate()),
+    });
+  }
+  const isCustom = !days.some((d) => d.iso === value);
+
+  return (
+    <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4, scrollbarWidth: "none" }}>
+      {days.map((d) => {
+        const on = value === d.iso;
+        return (
+          <button key={d.iso} onClick={() => onChange(d.iso)} className="wb-tap"
+            style={{ flexShrink: 0, minWidth: 54, padding: "8px 10px", borderRadius: 12,
+              background: on ? `${t.primary}22` : t.surface2, color: on ? t.primary : t.text,
+              border: `1px solid ${on ? `${t.primary}55` : t.border}`, cursor: "pointer",
+              display: "flex", flexDirection: "column", alignItems: "center", gap: 2,
+              transition: anim ? "background .2s, color .2s" : "none" }}>
+            <div style={{ fontSize: 11, fontWeight: 600, opacity: 0.8 }}>{d.label}</div>
+            <div style={{ fontSize: 15, fontWeight: 800 }}>{d.sub}</div>
+          </button>
+        );
+      })}
+      <label style={{ flexShrink: 0, minWidth: 54, padding: "8px 10px", borderRadius: 12,
+        background: isCustom ? `${t.primary}22` : t.surface2, color: isCustom ? t.primary : t.text,
+        border: `1px solid ${isCustom ? `${t.primary}55` : t.border}`, cursor: "pointer",
+        display: "flex", flexDirection: "column", alignItems: "center", gap: 2, position: "relative" }}>
+        <div style={{ fontSize: 11, fontWeight: 600, opacity: 0.8 }}>Pick</div>
+        <CalendarDays size={17} />
+        <input type="date" value={value} max={todayISO} onChange={(e) => onChange(e.target.value)}
+          style={{ position: "absolute", inset: 0, opacity: 0, cursor: "pointer" }} />
+      </label>
+    </div>
+  );
+}
+
+function RingProgress({ t, pct, size, strokeWidth, color, label, anim }: {
+  t: Theme; pct: number; size: number; strokeWidth: number; color: string; label: React.ReactNode; anim: boolean;
+}) {
+  const radius = (size - strokeWidth) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const offset = circumference - (Math.max(0, Math.min(100, pct)) / 100) * circumference;
+  return (
+    <div style={{ position: "relative", width: size, height: size, flexShrink: 0 }}>
+      <svg width={size} height={size} style={{ transform: "rotate(-90deg)" }}>
+        <circle cx={size / 2} cy={size / 2} r={radius} fill="none" stroke={t.surface2} strokeWidth={strokeWidth} />
+        <circle cx={size / 2} cy={size / 2} r={radius} fill="none" stroke={color} strokeWidth={strokeWidth}
+          strokeDasharray={circumference} strokeDashoffset={offset} strokeLinecap="round"
+          style={{ transition: anim ? "stroke-dashoffset .6s cubic-bezier(.2,.8,.2,1)" : "none" }} />
+      </svg>
+      <div style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center" }}>{label}</div>
+    </div>
+  );
+}
+
+function MiniStat({ t, label, value, color, Icon }: {
+  t: Theme; label: string; value: string; color: string; Icon: React.ComponentType<any>;
+}) {
+  return (
+    <div style={{ background: t.surface2, borderRadius: 12, padding: "10px 8px", textAlign: "center" }}>
+      <Icon size={16} color={color} />
+      <div style={{ fontSize: 18, fontWeight: 800, color, marginTop: 4, lineHeight: 1 }}>{value}</div>
+      <div style={{ fontSize: 10, color: t.muted, marginTop: 4, fontWeight: 600 }}>{label}</div>
+    </div>
+  );
+}
+
+function statusBtn(t: Theme, accent: string): React.CSSProperties {
+  return {
+    padding: "10px 8px", borderRadius: 12, background: `${accent}18`, color: accent,
+    border: `1px solid ${accent}44`, fontWeight: 700, fontSize: 12, cursor: "pointer",
+    display: "flex", alignItems: "center", justifyContent: "center", gap: 4,
+  };
 }
 
 /* ============================ Small UI ============================ */
