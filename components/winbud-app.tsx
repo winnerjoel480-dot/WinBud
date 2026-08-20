@@ -356,14 +356,15 @@ export default function WinBudApp({ email }: { email: string }) {
   }
 
   /* ---- attendance handlers ---- */
-  async function handleRecordLecture(input: { course_id: string; status: LectureStatus; notes?: string | null }) {
+  async function handleRecordLecture(input: { course_id: string; status: LectureStatus; topic_ids?: string[]; notes?: string | null }) {
     setBusy(true);
     try {
-      await recordLecture(supabase, { course_id: input.course_id, status: input.status, date: logDate, notes: input.notes });
+      await recordLecture(supabase, { course_id: input.course_id, status: input.status, date: logDate, topic_ids: input.topic_ids, notes: input.notes });
       await refresh();
+      const topicCount = input.topic_ids?.length ?? 0;
       showToast({
         title: input.status === "attended" ? "Marked attended" : input.status === "missed" ? "Marked missed" : "Marked excused",
-        sub: courseName(input.course_id) ?? undefined,
+        sub: `${courseName(input.course_id) ?? ""}${topicCount > 0 ? ` · ${topicCount} ${topicCount === 1 ? "topic" : "topics"}` : ""}`,
       });
     } catch (e) {
       console.error(e);
@@ -373,7 +374,7 @@ export default function WinBudApp({ email }: { email: string }) {
     }
   }
 
-  async function handleUpdateLecture(id: string, patch: Partial<{ status: LectureStatus; course_id: string; date: string; notes: string | null }>) {
+  async function handleUpdateLecture(id: string, patch: Partial<{ status: LectureStatus; course_id: string; date: string; topic_ids: string[]; notes: string | null }>) {
     setBusy(true);
     try {
       await updateLecture(supabase, id, patch);
@@ -528,7 +529,8 @@ export default function WinBudApp({ email }: { email: string }) {
                   courseName, topicTitle,
                   onRecord: handleRecord, onEdit: (s) => setEditing(s), onDelete: handleDelete,
                   onRecordLecture: handleRecordLecture,
-                  onEditLecture: (l) => setEditingLecture(l), onDeleteLecture: handleDeleteLecture }}
+                  onEditLecture: (l) => setEditingLecture(l), onDeleteLecture: handleDeleteLecture,
+                  syllabus, attendanceStats }}
               />
             )}
             {tab === "plan" && (
@@ -576,7 +578,7 @@ export default function WinBudApp({ email }: { email: string }) {
       )}
       {editingLecture && (
         <LectureEditSheet
-          {...{ t, card, label, lecture: editingLecture, courses: syllabus?.courses ?? [], busy,
+          {...{ t, card, label, lecture: editingLecture, courses: syllabus?.courses ?? [], syllabus, busy,
             onClose: () => setEditingLecture(null), onSave: handleUpdateLecture, onDelete: handleDeleteLecture }}
         />
       )}
@@ -1421,7 +1423,7 @@ function TargetRow({ t, label, value, onChange }: { t: Theme; label: string; val
 }
 
 /* ============================ Log tab (Study | Attendance) ============================ */
-function LogScreen({ t, card, label, sub, setSub, logDate, setLogDate, todayISO, anim, courses, activities, busy, daySessions, dayLectures, courseName, topicTitle, onRecord, onEdit, onDelete, onRecordLecture, onEditLecture, onDeleteLecture }: {
+function LogScreen({ t, card, label, sub, setSub, logDate, setLogDate, todayISO, anim, courses, activities, busy, daySessions, dayLectures, courseName, topicTitle, onRecord, onEdit, onDelete, onRecordLecture, onEditLecture, onDeleteLecture, syllabus, attendanceStats }: {
   t: Theme; card: React.CSSProperties; label: React.CSSProperties;
   sub: "study" | "attendance"; setSub: (s: "study" | "attendance") => void;
   logDate: string; setLogDate: (d: string) => void; todayISO: string; anim: boolean;
@@ -1430,8 +1432,9 @@ function LogScreen({ t, card, label, sub, setSub, logDate, setLogDate, todayISO,
   courseName: (id: string | null) => string | null; topicTitle: (id: string | null) => string | null;
   onRecord: (input: RecordSessionInput) => void;
   onEdit: (s: DaySession) => void; onDelete: (id: string) => void;
-  onRecordLecture: (input: { course_id: string; status: LectureStatus; notes?: string | null }) => void;
+  onRecordLecture: (input: { course_id: string; status: LectureStatus; topic_ids?: string[]; notes?: string | null }) => void;
   onEditLecture: (l: LectureRow) => void; onDeleteLecture: (id: string) => void;
+  syllabus: Syllabus | null; attendanceStats: AttendanceStats | null;
 }) {
   return (
     <div>
@@ -1453,22 +1456,31 @@ function LogScreen({ t, card, label, sub, setSub, logDate, setLogDate, todayISO,
       {sub === "study" ? (
         <StudyScreen {...{ t, card, label, courses, activities, busy, today: daySessions, courseName, topicTitle, anim, onRecord, onEdit, onDelete, sessionDate: logDate }} />
       ) : (
-        <AttendanceScreen {...{ t, card, label, courses, busy, logDate, todayISO, dayLectures, courseName, onRecordLecture, onEditLecture, onDeleteLecture, anim }} />
+        <AttendanceScreen {...{ t, card, label, courses, busy, logDate, todayISO, dayLectures, courseName, onRecordLecture, onEditLecture, onDeleteLecture, anim, syllabus, attendanceStats }} />
       )}
     </div>
   );
 }
 
-function AttendanceScreen({ t, card, label, courses, busy, logDate, todayISO, dayLectures, courseName, onRecordLecture, onEditLecture, onDeleteLecture, anim }: {
+function AttendanceScreen({ t, card, label, courses, busy, logDate, todayISO, dayLectures, courseName, onRecordLecture, onEditLecture, onDeleteLecture, anim, syllabus, attendanceStats }: {
   t: Theme; card: React.CSSProperties; label: React.CSSProperties;
   courses: Course[]; busy: boolean; logDate: string; todayISO: string;
   dayLectures: LectureRow[]; courseName: (id: string | null) => string | null;
-  onRecordLecture: (input: { course_id: string; status: LectureStatus; notes?: string | null }) => void;
+  onRecordLecture: (input: { course_id: string; status: LectureStatus; topic_ids?: string[]; notes?: string | null }) => void;
   onEditLecture: (l: LectureRow) => void; onDeleteLecture: (id: string) => void;
-  anim: boolean;
+  anim: boolean; syllabus: Syllabus | null; attendanceStats: AttendanceStats | null;
 }) {
   const [selectedCourse, setSelectedCourse] = useState<string>(courses[0]?.id ?? "");
+  const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
+  const [showTopicPicker, setShowTopicPicker] = useState(false);
+  const [topicQuery, setTopicQuery] = useState("");
+  const [busyLog, setBusyLog] = useState<LectureStatus | null>(null);
+
   useEffect(() => { if (!selectedCourse && courses[0]) setSelectedCourse(courses[0].id); }, [courses, selectedCourse]);
+  // Reset topic selection when switching course or date
+  useEffect(() => { setSelectedTopics([]); setTopicQuery(""); }, [selectedCourse, logDate]);
+  // Clear per-button spinner once parent finishes
+  useEffect(() => { if (!busy) setBusyLog(null); }, [busy]);
 
   if (courses.length === 0) {
     return (
@@ -1487,9 +1499,55 @@ function AttendanceScreen({ t, card, label, courses, busy, logDate, todayISO, da
 
   const canLog = logDate <= todayISO;
 
+  // Selected course info
+  const currentCourse = syllabus?.courses.find((c) => c.id === selectedCourse);
+  const allTopics = currentCourse?.topics ?? [];
+  const currentCourseStats = attendanceStats?.by_course.find((c) => c.course_id === selectedCourse);
+  const coveredTopicIds = new Set<string>();
+  if (attendanceStats && selectedCourse) {
+    for (const l of (attendanceStats.recent ?? [])) {
+      if (l.course_id === selectedCourse && l.status === "attended") {
+        for (const tid of (l.topic_ids ?? [])) coveredTopicIds.add(tid);
+      }
+    }
+  }
+  const filteredTopics = topicQuery.trim()
+    ? allTopics.filter((tp) => tp.title.toLowerCase().includes(topicQuery.toLowerCase().trim()))
+    : allTopics;
+
+  const toggleTopic = (id: string) =>
+    setSelectedTopics((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const selectAllVisible = () =>
+    setSelectedTopics((prev) => Array.from(new Set([...prev, ...filteredTopics.map((tp) => tp.id)])));
+  const clearTopics = () => setSelectedTopics([]);
+
+  const submitStatus = (status: LectureStatus) => {
+    if (!selectedCourse) return;
+    setBusyLog(status);
+    onRecordLecture({ course_id: selectedCourse, status, topic_ids: selectedTopics.length > 0 ? selectedTopics : undefined });
+    setSelectedTopics([]);
+    setShowTopicPicker(false);
+  };
+
+  const isPast = logDate < todayISO;
+  const humanDate = new Date(logDate + "T00:00:00").toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
+
   return (
     <div>
-      {/* Today's snapshot */}
+      {/* Retroactive-log banner when a past date is selected */}
+      {isPast && (
+        <div style={{ ...card, marginBottom: 12, borderColor: `${t.primary}55`, background: `${t.primary}12`, padding: "12px 14px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <CalendarClock size={16} color={t.primary} />
+            <div style={{ fontSize: 13, fontWeight: 600, color: t.primary }}>Back-filling for {humanDate}</div>
+          </div>
+          <div style={{ fontSize: 12, color: t.muted, marginTop: 4 }}>
+            Log lectures from any past date. Tap the calendar chip above to jump further back.
+          </div>
+        </div>
+      )}
+
+      {/* Day snapshot */}
       <div style={{ ...card, marginBottom: 12 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
           <div style={label}>{logDate === todayISO ? "TODAY" : "THIS DAY"}</div>
@@ -1506,45 +1564,157 @@ function AttendanceScreen({ t, card, label, courses, busy, logDate, todayISO, da
           <div style={{ marginTop: 12 }}>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
               <span style={{ fontSize: 12, color: t.muted }}>Attendance this day</span>
-              <span style={{ fontSize: 12, fontWeight: 700, color: pct >= 75 ? t.success : pct >= 50 ? t.warning : t.warning }}>{pct}%</span>
+              <span style={{ fontSize: 12, fontWeight: 700, color: pct >= 75 ? t.success : t.warning }}>{pct}%</span>
             </div>
             <Progress t={t} pct={pct} color={pct >= 75 ? t.success : t.warning} anim={anim} />
           </div>
         )}
       </div>
 
+      {/* Semester progress — new: lectures/topics covered vs. remaining */}
+      {attendanceStats && attendanceStats.semester.topics_total > 0 && (
+        <div style={{ ...card, marginBottom: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+            <div style={label}>SEMESTER PROGRESS</div>
+            <div style={{ fontSize: 12, fontWeight: 700, color: t.growth }}>
+              {attendanceStats.semester.topics_covered}/{attendanceStats.semester.topics_total}
+            </div>
+          </div>
+          <div style={{ marginBottom: 12 }}>
+            <Progress t={t} pct={attendanceStats.semester.coverage_pct} color={t.growth} anim={anim} />
+            <div style={{ marginTop: 6, fontSize: 12, color: t.muted, display: "flex", justifyContent: "space-between" }}>
+              <span>{attendanceStats.semester.topics_covered} lectures taken</span>
+              <span>{attendanceStats.semester.topics_remaining} to go</span>
+            </div>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {attendanceStats.by_course.filter((c) => c.topics_total > 0).map((c) => (
+              <div key={c.course_id}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 3 }}>
+                  <span style={{ fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{c.course_name}</span>
+                  <span style={{ color: t.muted, marginLeft: 8, flexShrink: 0 }}>{c.topics_covered}/{c.topics_total} · {c.topics_remaining} left</span>
+                </div>
+                <Progress t={t} pct={c.coverage_pct} color={c.course_color ?? t.growth} anim={anim} thin />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Quick logger */}
       {canLog && (
         <div style={{ ...card, marginBottom: 12 }}>
           <div style={label}>QUICK LOG</div>
-          <div style={{ marginTop: 8, marginBottom: 12 }}>
+
+          {/* Course */}
+          <div style={{ marginTop: 8, marginBottom: 10 }}>
             <div style={{ fontSize: 12, color: t.muted, marginBottom: 6 }}>Course</div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {courses.map((c) => (
-                <button key={c.id} onClick={() => setSelectedCourse(c.id)} className="wb-tap"
-                  style={selChip(t, selectedCourse === c.id)}>
-                  {c.name}
-                </button>
-              ))}
+              {courses.map((c) => {
+                const cStats = attendanceStats?.by_course.find((x) => x.course_id === c.id);
+                const active = selectedCourse === c.id;
+                return (
+                  <button key={c.id} onClick={() => setSelectedCourse(c.id)} className="wb-tap"
+                    style={selChip(t, active)}>
+                    {c.name}
+                    {cStats && cStats.topics_total > 0 && (
+                      <span style={{ marginLeft: 6, fontSize: 11, opacity: 0.75, fontWeight: 600 }}>
+                        {cStats.topics_covered}/{cStats.topics_total}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
+
+          {/* Topics covered — collapsible multi-select */}
+          {allTopics.length > 0 && (
+            <div style={{ marginBottom: 12, background: t.surface2, borderRadius: 12, padding: 10 }}>
+              <button onClick={() => setShowTopicPicker((v) => !v)} className="wb-tap"
+                style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between",
+                  background: "transparent", border: "none", padding: "2px 4px", cursor: "pointer", color: t.text }}>
+                <span style={{ fontSize: 12, fontWeight: 700, color: t.muted, letterSpacing: 0.3 }}>
+                  TOPICS COVERED {selectedTopics.length > 0 && <span style={{ color: t.primary, marginLeft: 4 }}>· {selectedTopics.length} selected</span>}
+                </span>
+                <ChevronRight size={16} style={{ transform: showTopicPicker ? "rotate(90deg)" : "none", transition: anim ? "transform .2s" : "none", color: t.muted }} />
+              </button>
+
+              {showTopicPicker && (
+                <div style={{ marginTop: 10 }}>
+                  <div style={{ position: "relative", marginBottom: 8 }}>
+                    <input value={topicQuery} onChange={(e) => setTopicQuery(e.target.value)} placeholder="Search topics…"
+                      style={{ width: "100%", padding: "8px 12px", borderRadius: 10, background: t.bg,
+                        border: `1px solid ${t.border}`, color: t.text, fontSize: 13, boxSizing: "border-box" }} />
+                  </div>
+                  {filteredTopics.length === 0 ? (
+                    <div style={{ padding: 12, textAlign: "center", color: t.muted, fontSize: 12 }}>No topics match.</div>
+                  ) : (
+                    <div style={{ maxHeight: 240, overflowY: "auto", display: "flex", flexDirection: "column", gap: 4, paddingRight: 2 }}>
+                      {filteredTopics.map((tp) => {
+                        const on = selectedTopics.includes(tp.id);
+                        const alreadyCovered = coveredTopicIds.has(tp.id);
+                        return (
+                          <button key={tp.id} onClick={() => toggleTopic(tp.id)} className="wb-tap"
+                            style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px",
+                              background: on ? `${t.primary}22` : "transparent", border: "none",
+                              borderRadius: 8, cursor: "pointer", color: t.text, textAlign: "left" }}>
+                            <span style={{ width: 18, height: 18, flexShrink: 0, borderRadius: 5,
+                              border: `1.5px solid ${on ? t.primary : t.border}`, background: on ? t.primary : "transparent",
+                              display: "grid", placeItems: "center" }}>
+                              {on && <Check size={12} color={t.bg} strokeWidth={3} />}
+                            </span>
+                            <span style={{ flex: 1, fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{tp.title}</span>
+                            {alreadyCovered && !on && (
+                              <span title="Already covered in an earlier lecture" style={{ fontSize: 10, color: t.growth, fontWeight: 600, flexShrink: 0 }}>
+                                covered
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                    <button onClick={selectAllVisible} className="wb-tap"
+                      style={{ flex: 1, padding: "8px 10px", borderRadius: 8, background: "transparent",
+                        border: `1px solid ${t.border}`, color: t.text, fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
+                      Select all {topicQuery ? "matches" : ""}
+                    </button>
+                    <button onClick={clearTopics} className="wb-tap"
+                      style={{ flex: 1, padding: "8px 10px", borderRadius: 8, background: "transparent",
+                        border: `1px solid ${t.border}`, color: t.text, fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
+                      Clear
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Status buttons */}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
             <button className="wb-tap" disabled={!selectedCourse || busy}
-              onClick={() => selectedCourse && onRecordLecture({ course_id: selectedCourse, status: "attended" })}
+              onClick={() => submitStatus("attended")}
               style={statusBtn(t, t.success)}>
-              <CheckCircle2 size={16} /> Attended
+              {busyLog === "attended" ? <Loader2 size={14} style={{ animation: "wbSpin 1s linear infinite" }} /> : <CheckCircle2 size={16} />} Attended
             </button>
             <button className="wb-tap" disabled={!selectedCourse || busy}
-              onClick={() => selectedCourse && onRecordLecture({ course_id: selectedCourse, status: "missed" })}
+              onClick={() => submitStatus("missed")}
               style={statusBtn(t, t.warning)}>
-              <XCircle size={16} /> Missed
+              {busyLog === "missed" ? <Loader2 size={14} style={{ animation: "wbSpin 1s linear infinite" }} /> : <XCircle size={16} />} Missed
             </button>
             <button className="wb-tap" disabled={!selectedCourse || busy}
-              onClick={() => selectedCourse && onRecordLecture({ course_id: selectedCourse, status: "excused" })}
+              onClick={() => submitStatus("excused")}
               style={statusBtn(t, t.muted)}>
-              <Circle size={16} /> Excused
+              {busyLog === "excused" ? <Loader2 size={14} style={{ animation: "wbSpin 1s linear infinite" }} /> : <Circle size={16} />} Excused
             </button>
           </div>
+          {selectedTopics.length > 0 && (
+            <div style={{ marginTop: 8, fontSize: 11, color: t.muted, textAlign: "center" }}>
+              These {selectedTopics.length} topic{selectedTopics.length === 1 ? "" : "s"} will be marked covered when you mark this lecture Attended.
+            </div>
+          )}
         </div>
       )}
 
@@ -1559,21 +1729,28 @@ function AttendanceScreen({ t, card, label, courses, busy, logDate, todayISO, da
           <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
             {dayLectures.map((l) => (
               <div key={l.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", background: t.surface2, borderRadius: 12 }}>
-                <span style={{ width: 28, height: 28, display: "grid", placeItems: "center", borderRadius: 8, background: `${l.status === "attended" ? t.success : l.status === "missed" ? t.warning : t.muted}22`, color: l.status === "attended" ? t.success : l.status === "missed" ? t.warning : t.muted }}>
+                <span style={{ width: 28, height: 28, display: "grid", placeItems: "center", borderRadius: 8, background: `${l.status === "attended" ? t.success : l.status === "missed" ? t.warning : t.muted}22`, color: l.status === "attended" ? t.success : l.status === "missed" ? t.warning : t.muted, flexShrink: 0 }}>
                   {l.status === "attended" ? <CheckCircle2 size={16} /> : l.status === "missed" ? <XCircle size={16} /> : <Circle size={16} />}
                 </span>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontSize: 14, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                     {courseName(l.course_id) ?? "Course"}
                   </div>
-                  <div style={{ fontSize: 11, color: t.muted, textTransform: "capitalize" }}>{l.status}</div>
+                  <div style={{ fontSize: 11, color: t.muted, textTransform: "capitalize" }}>
+                    {l.status}
+                    {(l.topic_ids?.length ?? 0) > 0 && (
+                      <span style={{ textTransform: "none", marginLeft: 4 }}>
+                        · {l.topic_ids.length} {l.topic_ids.length === 1 ? "topic" : "topics"}
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <button className="wb-tap" onClick={() => onEditLecture(l)} aria-label="Edit"
-                  style={{ background: "transparent", border: `1px solid ${t.border}`, borderRadius: 8, color: t.muted, padding: 6, cursor: "pointer" }}>
+                  style={{ background: "transparent", border: `1px solid ${t.border}`, borderRadius: 8, color: t.muted, padding: 6, cursor: "pointer", flexShrink: 0 }}>
                   <Pencil size={14} />
                 </button>
                 <button className="wb-tap" onClick={() => onDeleteLecture(l.id)} aria-label="Delete"
-                  style={{ background: "transparent", border: `1px solid ${t.border}`, borderRadius: 8, color: t.muted, padding: 6, cursor: "pointer" }}>
+                  style={{ background: "transparent", border: `1px solid ${t.border}`, borderRadius: 8, color: t.muted, padding: 6, cursor: "pointer", flexShrink: 0 }}>
                   <Trash2 size={14} />
                 </button>
               </div>
@@ -1840,21 +2017,37 @@ function AddPlanItemForm({ t, courses, syllabus, onAdd, onCancel }: {
 }
 
 /* ============================ Lecture edit sheet ============================ */
-function LectureEditSheet({ t, card, label, lecture, courses, busy, onClose, onSave, onDelete }: {
+function LectureEditSheet({ t, card, label, lecture, courses, syllabus, busy, onClose, onSave, onDelete }: {
   t: Theme; card: React.CSSProperties; label: React.CSSProperties;
-  lecture: LectureRow; courses: Course[]; busy: boolean;
+  lecture: LectureRow; courses: Course[]; syllabus: Syllabus | null; busy: boolean;
   onClose: () => void;
-  onSave: (id: string, patch: Partial<{ status: LectureStatus; course_id: string; date: string; notes: string | null }>) => void;
+  onSave: (id: string, patch: Partial<{ status: LectureStatus; course_id: string; date: string; topic_ids: string[]; notes: string | null }>) => void;
   onDelete: (id: string) => void;
 }) {
   const [status, setStatus] = useState<LectureStatus>(lecture.status);
   const [courseId, setCourseId] = useState<string>(lecture.course_id);
   const [date, setDate] = useState<string>(lecture.date);
   const [notes, setNotes] = useState<string>(lecture.notes ?? "");
+  const [topicIds, setTopicIds] = useState<string[]>(lecture.topic_ids ?? []);
+  const [topicQuery, setTopicQuery] = useState("");
+  const [showPicker, setShowPicker] = useState((lecture.topic_ids ?? []).length > 0);
+
+  // Reset topics if course changes to a different course than the lecture's
+  useEffect(() => {
+    if (courseId !== lecture.course_id) setTopicIds([]);
+  }, [courseId, lecture.course_id]);
+
   const inputStyle: React.CSSProperties = {
     width: "100%", padding: "12px 14px", borderRadius: 12, background: t.surface,
     border: `1px solid ${t.border}`, color: t.text, fontSize: 15, boxSizing: "border-box",
   };
+  const allTopics = syllabus?.courses.find((c) => c.id === courseId)?.topics ?? [];
+  const filteredTopics = topicQuery.trim()
+    ? allTopics.filter((tp) => tp.title.toLowerCase().includes(topicQuery.toLowerCase().trim()))
+    : allTopics;
+  const toggle = (id: string) =>
+    setTopicIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", zIndex: 40, display: "flex", alignItems: "flex-end", justifyContent: "center" }} onClick={onClose}>
       <div onClick={(e) => e.stopPropagation()} style={{ background: t.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, width: "100%", maxWidth: 480, padding: 22, maxHeight: "90vh", overflowY: "auto" }}>
@@ -1887,6 +2080,45 @@ function LectureEditSheet({ t, card, label, lecture, courses, busy, onClose, onS
           </div>
         </div>
 
+        {/* Topics covered */}
+        {allTopics.length > 0 && (
+          <div style={{ marginBottom: 14, background: t.surface2, borderRadius: 12, padding: 10 }}>
+            <button onClick={() => setShowPicker((v) => !v)} className="wb-tap"
+              style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between",
+                background: "transparent", border: "none", padding: "2px 4px", cursor: "pointer", color: t.text }}>
+              <span style={{ fontSize: 12, fontWeight: 700, color: t.muted, letterSpacing: 0.3 }}>
+                TOPICS COVERED {topicIds.length > 0 && <span style={{ color: t.primary, marginLeft: 4 }}>· {topicIds.length}</span>}
+              </span>
+              <ChevronRight size={16} style={{ transform: showPicker ? "rotate(90deg)" : "none", color: t.muted }} />
+            </button>
+            {showPicker && (
+              <div style={{ marginTop: 10 }}>
+                <input value={topicQuery} onChange={(e) => setTopicQuery(e.target.value)} placeholder="Search topics…"
+                  style={{ width: "100%", padding: "8px 12px", borderRadius: 10, background: t.bg,
+                    border: `1px solid ${t.border}`, color: t.text, fontSize: 13, boxSizing: "border-box", marginBottom: 8 }} />
+                <div style={{ maxHeight: 220, overflowY: "auto", display: "flex", flexDirection: "column", gap: 4 }}>
+                  {filteredTopics.map((tp) => {
+                    const on = topicIds.includes(tp.id);
+                    return (
+                      <button key={tp.id} onClick={() => toggle(tp.id)} className="wb-tap"
+                        style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px",
+                          background: on ? `${t.primary}22` : "transparent", border: "none",
+                          borderRadius: 8, cursor: "pointer", color: t.text, textAlign: "left" }}>
+                        <span style={{ width: 18, height: 18, flexShrink: 0, borderRadius: 5,
+                          border: `1.5px solid ${on ? t.primary : t.border}`, background: on ? t.primary : "transparent",
+                          display: "grid", placeItems: "center" }}>
+                          {on && <Check size={12} color={t.bg} strokeWidth={3} />}
+                        </span>
+                        <span style={{ flex: 1, fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{tp.title}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         <div style={{ marginBottom: 20 }}>
           <div style={{ ...label, marginBottom: 6 }}>NOTES · optional</div>
           <textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Any details worth remembering"
@@ -1898,7 +2130,7 @@ function LectureEditSheet({ t, card, label, lecture, courses, busy, onClose, onS
             style={{ ...ghostBtn(t), color: t.warning, borderColor: `${t.warning}55` }}>
             <Trash2 size={16} /> Delete
           </button>
-          <button className="wb-tap" onClick={() => onSave(lecture.id, { status, course_id: courseId, date, notes: notes.trim() || null })}
+          <button className="wb-tap" onClick={() => onSave(lecture.id, { status, course_id: courseId, date, topic_ids: topicIds, notes: notes.trim() || null })}
             disabled={busy || !courseId} style={primaryBtn(t)}>
             {busy ? <Loader2 size={18} style={{ animation: "wbSpin 1s linear infinite" }} /> : <Check size={18} />} Save
           </button>
@@ -1952,32 +2184,38 @@ function DatePillRow({ t, value, onChange, todayISO, anim }: {
     });
   }
   const isCustom = !days.some((d) => d.iso === value);
+  const customLabel = isCustom ? new Date(value + "T00:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" }) : null;
 
   return (
-    <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4, scrollbarWidth: "none" }}>
-      {days.map((d) => {
-        const on = value === d.iso;
-        return (
-          <button key={d.iso} onClick={() => onChange(d.iso)} className="wb-tap"
-            style={{ flexShrink: 0, minWidth: 54, padding: "8px 10px", borderRadius: 12,
-              background: on ? `${t.primary}22` : t.surface2, color: on ? t.primary : t.text,
-              border: `1px solid ${on ? `${t.primary}55` : t.border}`, cursor: "pointer",
-              display: "flex", flexDirection: "column", alignItems: "center", gap: 2,
-              transition: anim ? "background .2s, color .2s" : "none" }}>
-            <div style={{ fontSize: 11, fontWeight: 600, opacity: 0.8 }}>{d.label}</div>
-            <div style={{ fontSize: 15, fontWeight: 800 }}>{d.sub}</div>
-          </button>
-        );
-      })}
-      <label style={{ flexShrink: 0, minWidth: 54, padding: "8px 10px", borderRadius: 12,
-        background: isCustom ? `${t.primary}22` : t.surface2, color: isCustom ? t.primary : t.text,
-        border: `1px solid ${isCustom ? `${t.primary}55` : t.border}`, cursor: "pointer",
-        display: "flex", flexDirection: "column", alignItems: "center", gap: 2, position: "relative" }}>
-        <div style={{ fontSize: 11, fontWeight: 600, opacity: 0.8 }}>Pick</div>
-        <CalendarDays size={17} />
-        <input type="date" value={value} max={todayISO} onChange={(e) => onChange(e.target.value)}
-          style={{ position: "absolute", inset: 0, opacity: 0, cursor: "pointer" }} />
-      </label>
+    <div>
+      <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4, scrollbarWidth: "none" }}>
+        {days.map((d) => {
+          const on = value === d.iso;
+          return (
+            <button key={d.iso} onClick={() => onChange(d.iso)} className="wb-tap"
+              style={{ flexShrink: 0, minWidth: 54, padding: "8px 10px", borderRadius: 12,
+                background: on ? `${t.primary}22` : t.surface2, color: on ? t.primary : t.text,
+                border: `1px solid ${on ? `${t.primary}55` : t.border}`, cursor: "pointer",
+                display: "flex", flexDirection: "column", alignItems: "center", gap: 2,
+                transition: anim ? "background .2s, color .2s" : "none" }}>
+              <div style={{ fontSize: 11, fontWeight: 600, opacity: 0.8 }}>{d.label}</div>
+              <div style={{ fontSize: 15, fontWeight: 800 }}>{d.sub}</div>
+            </button>
+          );
+        })}
+        <label style={{ flexShrink: 0, minWidth: 78, padding: "8px 10px", borderRadius: 12,
+          background: isCustom ? `${t.primary}22` : `${t.growth}18`, color: isCustom ? t.primary : t.growth,
+          border: `1px solid ${isCustom ? `${t.primary}55` : `${t.growth}44`}`, cursor: "pointer",
+          display: "flex", flexDirection: "column", alignItems: "center", gap: 2, position: "relative" }}>
+          <div style={{ fontSize: 11, fontWeight: 700, opacity: 0.9 }}>{isCustom ? customLabel : "Pick date"}</div>
+          <CalendarDays size={17} />
+          <input type="date" value={value} max={todayISO} onChange={(e) => onChange(e.target.value)}
+            style={{ position: "absolute", inset: 0, opacity: 0, cursor: "pointer" }} />
+        </label>
+      </div>
+      <div style={{ fontSize: 11, color: t.muted, marginTop: 4, textAlign: "center" }}>
+        Tap <b style={{ color: t.growth }}>Pick date</b> to back-fill any past day.
+      </div>
     </div>
   );
 }
