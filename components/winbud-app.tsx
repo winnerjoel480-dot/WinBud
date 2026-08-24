@@ -558,7 +558,7 @@ export default function WinBudApp({ email }: { email: string }) {
               />
             )}
             {tab === "progress" && (dash ? (
-              <ProgressScreen {...{ t, card, label, dash, courseProgress, activityBreakdown, attendanceStats, anim }} />
+              <ProgressScreen {...{ t, card, label, dash, courseProgress, activityBreakdown, attendanceStats, anim, supabase }} />
             ) : (
               <div style={{ textAlign: "center", paddingTop: 60, color: t.muted }}>
                 <Loader2 size={24} style={{ animation: "wbSpin 1s linear infinite", color: t.growth, marginBottom: 10 }} />
@@ -1123,11 +1123,45 @@ function TopicDetailScreen({ t, card, label, supabase, topicId, course, section,
 }
 
 /* ============================ Progress ============================ */
-function ProgressScreen({ t, card, label, dash, courseProgress, activityBreakdown, attendanceStats, anim }: {
+function ProgressScreen({ t, card, label, dash: liveDash, courseProgress, activityBreakdown, attendanceStats: liveAttendance, anim, supabase }: {
   t: Theme; card: React.CSSProperties; label: React.CSSProperties; dash: Dash;
   courseProgress: CourseProgress; activityBreakdown: ActivityBreakdown;
   attendanceStats: AttendanceStats | null; anim: boolean;
+  supabase: ReturnType<typeof createClient>;
 }) {
+  const todayISO = useMemo(() => toDateStr(new Date()), []);
+  const thisWeekStart = useMemo(() => weekStartOf(todayISO), [todayISO]);
+  const [progressWeekStart, setProgressWeekStart] = useState(thisWeekStart);
+  const isCurrentWeek = progressWeekStart === thisWeekStart;
+
+  // For the current week, use the live data already loaded. For other weeks, fetch on demand.
+  const [historyDash, setHistoryDash] = useState<Dash | null>(null);
+  const [historyAttendance, setHistoryAttendance] = useState<AttendanceStats | null>(null);
+  const [loadingWeek, setLoadingWeek] = useState(false);
+
+  useEffect(() => {
+    if (isCurrentWeek) { setHistoryDash(null); setHistoryAttendance(null); return; }
+    let cancelled = false;
+    setLoadingWeek(true);
+    (async () => {
+      try {
+        // Build a Date in the middle of the target week (Wednesday) so getDashboard computes that week
+        const midWeek = new Date(progressWeekStart + "T00:00:00");
+        midWeek.setDate(midWeek.getDate() + 3);
+        const [d, as_] = await Promise.all([
+          getDashboard(supabase, midWeek),
+          getAttendanceStats(supabase, { weekStart: progressWeekStart, today: todayISO }),
+        ]);
+        if (!cancelled) { setHistoryDash(d); setHistoryAttendance(as_); }
+      } catch (e) { console.error(e); }
+      finally { if (!cancelled) setLoadingWeek(false); }
+    })();
+    return () => { cancelled = true; };
+  }, [progressWeekStart, isCurrentWeek, supabase, todayISO]);
+
+  const dash = isCurrentWeek ? liveDash : (historyDash ?? liveDash);
+  const attendanceStats = isCurrentWeek ? liveAttendance : (historyAttendance ?? liveAttendance);
+
   const avg = dash.study_days ? Math.round(dash.week_minutes / dash.study_days) : 0;
   const withData = dash.week_series.filter((d) => !d.future);
   const best = [...withData].sort((a, b) => b.minutes - a.minutes)[0];
@@ -1136,149 +1170,199 @@ function ProgressScreen({ t, card, label, dash, courseProgress, activityBreakdow
 
   const hasAttendance = attendanceStats && attendanceStats.overall.total > 0;
 
+  const goPrev = () => setProgressWeekStart(addDaysISO(progressWeekStart, -7));
+  const goNext = () => setProgressWeekStart(addDaysISO(progressWeekStart, 7));
+  const goToday = () => setProgressWeekStart(thisWeekStart);
+
+  const weekLabel = (() => {
+    const s = new Date(progressWeekStart + "T00:00:00");
+    const e = new Date(progressWeekStart + "T00:00:00");
+    e.setDate(s.getDate() + 6);
+    const sameMonth = s.getMonth() === e.getMonth();
+    return sameMonth
+      ? `${s.toLocaleDateString(undefined, { month: "short" })} ${s.getDate()}–${e.getDate()}`
+      : `${s.toLocaleDateString(undefined, { month: "short", day: "numeric" })} – ${e.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
+  })();
+
   return (
     <div>
       <h1 style={{ fontSize: 22, fontWeight: 800, marginBottom: 12 }}>Progress</h1>
 
+      {/* Week navigator */}
       <div style={{ ...card, marginBottom: 12 }}>
-        <div style={label}>HOURS STUDIED PER DAY · THIS WEEK</div>
-        <div style={{ marginTop: 8 }}><WeekGraph t={t} series={dash.week_series} anim={anim} height={160} showAxis /></div>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <button className="wb-tap" onClick={goPrev} aria-label="Previous week"
+            style={{ background: t.surface2, border: `1px solid ${t.border}`, color: t.text, borderRadius: 12, padding: 8, cursor: "pointer" }}>
+            <ChevronLeft size={16} />
+          </button>
+          <div style={{ textAlign: "center", flex: 1 }}>
+            <div style={{ fontSize: 15, fontWeight: 800 }}>{weekLabel}</div>
+            <div style={{ fontSize: 11, color: isCurrentWeek ? t.growth : t.muted, fontWeight: 600 }}>
+              {isCurrentWeek ? "This week" : (progressWeekStart > thisWeekStart ? "Future" : "Past week")}
+            </div>
+          </div>
+          <button className="wb-tap" onClick={goNext} aria-label="Next week"
+            disabled={progressWeekStart >= thisWeekStart}
+            style={{ background: t.surface2, border: `1px solid ${t.border}`, color: progressWeekStart >= thisWeekStart ? t.muted : t.text, borderRadius: 12, padding: 8, cursor: "pointer", opacity: progressWeekStart >= thisWeekStart ? 0.4 : 1 }}>
+            <ChevronRight size={16} />
+          </button>
+        </div>
+        {!isCurrentWeek && (
+          <button className="wb-tap" onClick={goToday} style={{ ...ghostBtn(t), marginTop: 10 }}>
+            <RotateCcw size={14} /> Back to this week
+          </button>
+        )}
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 12 }}>
-        <Stat t={t} card={card} label={label} k="Total this week" v={dash.week_minutes ? minutesToHM(dash.week_minutes) : "—"} c={t.primary} />
-        <Stat t={t} card={card} label={label} k="Avg / study day" v={avg ? minutesToHM(avg) : "—"} c={t.secondary} />
-        <Stat t={t} card={card} label={label} k="Study days" v={`${dash.study_days}/7`} c={t.growth} />
-        <Stat t={t} card={card} label={label} k="Topics completed" v={`${dash.semester.completed}`} c={t.celebration} />
-      </div>
-
-      {/* Attendance panel — separate from study, but contrast side-by-side */}
-      {hasAttendance && (
-        <div style={{ ...card, marginBottom: 12 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-            <div style={label}>ATTENDANCE</div>
-            <div style={{ fontSize: 12, color: t.muted }}>{attendanceStats!.overall.attended + attendanceStats!.overall.missed} lectures logged</div>
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
-            <RingProgress t={t} pct={attendanceStats!.overall.pct} size={92} strokeWidth={9}
-              color={attendanceStats!.overall.pct >= 75 ? t.success : t.warning} anim={anim}
-              label={<div style={{ textAlign: "center" }}>
-                <div style={{ fontSize: 22, fontWeight: 800, lineHeight: 1 }}>{attendanceStats!.overall.pct}%</div>
-                <div style={{ fontSize: 10, color: t.muted, marginTop: 2 }}>overall</div>
-              </div>} />
-            <div style={{ flex: 1, display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
-              <MiniStat t={t} label="Attended" value={String(attendanceStats!.overall.attended)} color={t.success} Icon={CheckCircle2} />
-              <MiniStat t={t} label="Missed" value={String(attendanceStats!.overall.missed)} color={t.warning} Icon={XCircle} />
-              <MiniStat t={t} label="Excused" value={String(attendanceStats!.overall.excused)} color={t.muted} Icon={Circle} />
-            </div>
-          </div>
-          {attendanceStats!.by_course.length > 0 && (
-            <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 10 }}>
-              {attendanceStats!.by_course.map((c) => (
-                <div key={c.course_id}>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 4 }}>
-                    <span style={{ fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{c.course_name}</span>
-                    <span style={{ color: t.muted, marginLeft: 8, flexShrink: 0 }}>{c.attended}/{c.attended + c.missed} · {c.pct}%</span>
-                  </div>
-                  <Progress t={t} pct={c.pct} color={c.pct >= 75 ? t.success : t.warning} anim={anim} thin />
-                </div>
-              ))}
-            </div>
-          )}
+      {loadingWeek && !isCurrentWeek ? (
+        <div style={{ textAlign: "center", paddingTop: 40, color: t.muted }}>
+          <Loader2 size={24} style={{ animation: "wbSpin 1s linear infinite", color: t.growth, marginBottom: 8 }} />
+          <div style={{ fontSize: 13 }}>Loading week…</div>
         </div>
-      )}
-
-      {/* Attendance vs Study contrast — this week */}
-      {hasAttendance && attendanceStats!.week_series.some((d) => d.attended + d.missed > 0) && (
-        <div style={{ ...card, marginBottom: 12 }}>
-          <div style={label}>ATTENDANCE vs STUDY · THIS WEEK</div>
-          <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 10 }}>
-            {dash.week_series.map((studyDay, i) => {
-              const attDay = attendanceStats!.week_series[i];
-              const eligible = (attDay?.attended ?? 0) + (attDay?.missed ?? 0);
-              const attPct = eligible > 0 ? Math.round(((attDay?.attended ?? 0) / eligible) * 100) : 0;
-              return (
-                <div key={i} style={{ display: "grid", gridTemplateColumns: "36px 1fr 1fr", gap: 10, alignItems: "center" }}>
-                  <div style={{ fontSize: 11, fontWeight: 700, color: studyDay.future ? t.muted : t.text }}>{studyDay.label}</div>
-                  <div>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: t.muted, marginBottom: 3 }}>
-                      <span>Study</span><span>{studyDay.minutes > 0 ? minutesToHM(studyDay.minutes) : "—"}</span>
-                    </div>
-                    <Progress t={t} pct={Math.min(100, Math.round((studyDay.minutes / 240) * 100))} color={t.primary} anim={anim} thin />
-                  </div>
-                  <div>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: t.muted, marginBottom: 3 }}>
-                      <span>Attend.</span><span>{eligible > 0 ? `${attDay.attended}/${eligible}` : "—"}</span>
-                    </div>
-                    <Progress t={t} pct={attPct} color={attPct >= 75 ? t.success : t.warning} anim={anim} thin />
-                  </div>
-                </div>
-              );
-            })}
+      ) : (
+        <>
+          <div style={{ ...card, marginBottom: 12 }}>
+            <div style={label}>HOURS STUDIED PER DAY</div>
+            <div style={{ marginTop: 8 }}><WeekGraph t={t} series={dash.week_series} anim={anim} height={160} showAxis /></div>
           </div>
-        </div>
-      )}
 
-      {dash.week_minutes > 0 && best && worst && (
-        <div style={{ ...card, marginBottom: 12 }}>
-          <div style={label}>THIS WEEK</div>
-          <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8 }}>
-            <div>
-              <div style={{ fontSize: 12, color: t.muted }}>Strongest day</div>
-              <div style={{ fontWeight: 700, color: t.success }}>{best.label} · {minutesToHM(best.minutes)}</div>
-            </div>
-            <div style={{ textAlign: "right" }}>
-              <div style={{ fontSize: 12, color: t.muted }}>Quietest day</div>
-              <div style={{ fontWeight: 700, color: t.warning }}>{worst.label} · {minutesToHM(worst.minutes)}</div>
-            </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 12 }}>
+            <Stat t={t} card={card} label={label} k="Total this week" v={dash.week_minutes ? minutesToHM(dash.week_minutes) : "—"} c={t.primary} />
+            <Stat t={t} card={card} label={label} k="Avg / study day" v={avg ? minutesToHM(avg) : "—"} c={t.secondary} />
+            <Stat t={t} card={card} label={label} k="Study days" v={`${dash.study_days}/7`} c={t.growth} />
+            <Stat t={t} card={card} label={label} k="Topics completed" v={`${dash.semester.completed}`} c={t.celebration} />
           </div>
-        </div>
-      )}
 
-      <div style={{ ...card, marginBottom: 12 }}>
-        <div style={label}>COURSE PROGRESS</div>
-        <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 12 }}>
-          {courseProgress.map((c) => (
-            <div key={c.id}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, marginBottom: 4 }}>
-                <span style={{ fontWeight: 600 }}>{c.name}</span>
-                <span style={{ color: t.muted }}>{c.completed}/{c.total} · {c.pct}%</span>
+          {/* Attendance panel */}
+          {hasAttendance && (
+            <div style={{ ...card, marginBottom: 12 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                <div style={label}>ATTENDANCE</div>
+                <div style={{ fontSize: 12, color: t.muted }}>{attendanceStats!.overall.attended + attendanceStats!.overall.missed} lectures logged</div>
               </div>
-              <Progress t={t} pct={c.pct} color={t.growth} anim={anim} />
-              {c.sections.length > 0 && (
-                <div style={{ marginTop: 8, paddingLeft: 8, borderLeft: `2px solid ${t.border}`, display: "flex", flexDirection: "column", gap: 8 }}>
-                  {c.sections.map((s) => (
-                    <div key={s.id}>
-                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: t.muted, marginBottom: 3 }}>
-                        <span>{s.name}</span><span>{s.completed}/{s.total}</span>
+              <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+                <RingProgress t={t} pct={attendanceStats!.overall.pct} size={92} strokeWidth={9}
+                  color={attendanceStats!.overall.pct >= 75 ? t.success : t.warning} anim={anim}
+                  label={<div style={{ textAlign: "center" }}>
+                    <div style={{ fontSize: 22, fontWeight: 800, lineHeight: 1 }}>{attendanceStats!.overall.pct}%</div>
+                    <div style={{ fontSize: 10, color: t.muted, marginTop: 2 }}>overall</div>
+                  </div>} />
+                <div style={{ flex: 1, display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
+                  <MiniStat t={t} label="Attended" value={String(attendanceStats!.overall.attended)} color={t.success} Icon={CheckCircle2} />
+                  <MiniStat t={t} label="Missed" value={String(attendanceStats!.overall.missed)} color={t.warning} Icon={XCircle} />
+                  <MiniStat t={t} label="Excused" value={String(attendanceStats!.overall.excused)} color={t.muted} Icon={Circle} />
+                </div>
+              </div>
+              {attendanceStats!.by_course.length > 0 && (
+                <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+                  {attendanceStats!.by_course.map((c) => (
+                    <div key={c.course_id}>
+                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 4 }}>
+                        <span style={{ fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{c.course_name}</span>
+                        <span style={{ color: t.muted, marginLeft: 8, flexShrink: 0 }}>{c.attended}/{c.attended + c.missed} · {c.pct}%</span>
                       </div>
-                      <Progress t={t} pct={s.pct} color={t.secondary} anim={anim} thin />
+                      <Progress t={t} pct={c.pct} color={c.pct >= 75 ? t.success : t.warning} anim={anim} thin />
                     </div>
                   ))}
                 </div>
               )}
             </div>
-          ))}
-        </div>
-      </div>
+          )}
 
-      <div style={card}>
-        <div style={label}>HOW YOU STUDIED</div>
-        {activityBreakdown.length ? (
-          <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 10 }}>
-            {activityBreakdown.map((a) => (
-              <div key={a.id}>
-                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 3 }}>
-                  <span>{a.label}</span><span style={{ color: t.muted }}>{a.count}×</span>
-                </div>
-                <Progress t={t} pct={(a.count / maxAct) * 100} color={t.primary} anim={anim} thin />
+          {/* Attendance vs Study contrast */}
+          {hasAttendance && attendanceStats!.week_series.some((d) => d.attended + d.missed > 0) && (
+            <div style={{ ...card, marginBottom: 12 }}>
+              <div style={label}>ATTENDANCE vs STUDY</div>
+              <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 10 }}>
+                {dash.week_series.map((studyDay, i) => {
+                  const attDay = attendanceStats!.week_series[i];
+                  const eligible = (attDay?.attended ?? 0) + (attDay?.missed ?? 0);
+                  const attPct = eligible > 0 ? Math.round(((attDay?.attended ?? 0) / eligible) * 100) : 0;
+                  return (
+                    <div key={i} style={{ display: "grid", gridTemplateColumns: "36px 1fr 1fr", gap: 10, alignItems: "center" }}>
+                      <div style={{ fontSize: 11, fontWeight: 700, color: studyDay.future ? t.muted : t.text }}>{studyDay.label}</div>
+                      <div>
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: t.muted, marginBottom: 3 }}>
+                          <span>Study</span><span>{studyDay.minutes > 0 ? minutesToHM(studyDay.minutes) : "—"}</span>
+                        </div>
+                        <Progress t={t} pct={Math.min(100, Math.round((studyDay.minutes / 240) * 100))} color={t.primary} anim={anim} thin />
+                      </div>
+                      <div>
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: t.muted, marginBottom: 3 }}>
+                          <span>Attend.</span><span>{eligible > 0 ? `${attDay.attended}/${eligible}` : "—"}</span>
+                        </div>
+                        <Progress t={t} pct={attPct} color={attPct >= 75 ? t.success : t.warning} anim={anim} thin />
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            ))}
+            </div>
+          )}
+
+          {dash.week_minutes > 0 && best && worst && (
+            <div style={{ ...card, marginBottom: 12 }}>
+              <div style={label}>WEEK SUMMARY</div>
+              <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8 }}>
+                <div>
+                  <div style={{ fontSize: 12, color: t.muted }}>Strongest day</div>
+                  <div style={{ fontWeight: 700, color: t.success }}>{best.label} · {minutesToHM(best.minutes)}</div>
+                </div>
+                <div style={{ textAlign: "right" }}>
+                  <div style={{ fontSize: 12, color: t.muted }}>Quietest day</div>
+                  <div style={{ fontWeight: 700, color: t.warning }}>{worst.label} · {minutesToHM(worst.minutes)}</div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Course progress and activity breakdown are semester-wide, always shown */}
+          <div style={{ ...card, marginBottom: 12 }}>
+            <div style={label}>COURSE PROGRESS</div>
+            <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 12 }}>
+              {courseProgress.map((c) => (
+                <div key={c.id}>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, marginBottom: 4 }}>
+                    <span style={{ fontWeight: 600 }}>{c.name}</span>
+                    <span style={{ color: t.muted }}>{c.completed}/{c.total} · {c.pct}%</span>
+                  </div>
+                  <Progress t={t} pct={c.pct} color={t.growth} anim={anim} />
+                  {c.sections.length > 0 && (
+                    <div style={{ marginTop: 8, paddingLeft: 8, borderLeft: `2px solid ${t.border}`, display: "flex", flexDirection: "column", gap: 8 }}>
+                      {c.sections.map((s) => (
+                        <div key={s.id}>
+                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: t.muted, marginBottom: 3 }}>
+                            <span>{s.name}</span><span>{s.completed}/{s.total}</span>
+                          </div>
+                          <Progress t={t} pct={s.pct} color={t.secondary} anim={anim} thin />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
-        ) : (
-          <div style={{ color: t.muted, fontSize: 13, marginTop: 8 }}>No study data recorded yet.</div>
-        )}
-      </div>
+
+          <div style={card}>
+            <div style={label}>HOW YOU STUDIED</div>
+            {activityBreakdown.length ? (
+              <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 10 }}>
+                {activityBreakdown.map((a) => (
+                  <div key={a.id}>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 3 }}>
+                      <span>{a.label}</span><span style={{ color: t.muted }}>{a.count}×</span>
+                    </div>
+                    <Progress t={t} pct={(a.count / maxAct) * 100} color={t.primary} anim={anim} thin />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div style={{ color: t.muted, fontSize: 13, marginTop: 8 }}>No study data recorded yet.</div>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }
