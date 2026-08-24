@@ -143,74 +143,89 @@ export default function WinBudApp({ email }: { email: string }) {
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      const wkStart = weekStart(new Date());
+      const wkStartISO = toDateStr(wkStart);
+
+      // 1) INSTANT PAINT: hydrate from the last cached snapshot before any network call.
+      //    If we have a snapshot, drop the splash immediately and refine in the background.
       try {
-        const wkStart = weekStart(new Date());
-        const wkStartISO = toDateStr(wkStart);
-        const [syl, d, st, acts, ts, cp, ab, ac, na, ls, as_, wp] = await Promise.all([
-          getSyllabus(supabase),
+        const core = await loadSnapshot<{ syl: Syllabus; d: Dash; ts: DaySession[]; cp: CourseProgress; ab: ActivityBreakdown; ac: Achievements; na?: NextAction[]; ls?: LectureRow[]; as_?: AttendanceStats; wp?: PlanItem[] }>("core");
+        const meta = await loadSnapshot<{ st: Settings; acts: Activity[] }>("meta");
+        if (core && !cancelled) {
+          setSyllabus(core.syl); setDash(core.d); setDateSessions(core.ts);
+          setCourseProgress(core.cp); setActivityBreakdown(core.ab); setAchievements(core.ac);
+          if (core.na) setNextActions(core.na);
+          if (core.ls) setDateLectures(core.ls);
+          if (core.as_) setAttendanceStats(core.as_);
+          if (core.wp) setWeekPlan(core.wp);
+        }
+        if (meta && !cancelled) {
+          setSettings(meta.st); setActivities(meta.acts);
+          setThemeName(meta.st.theme === "LIGHT" ? "light" : "dark");
+          setReduced(meta.st.motion === "REDUCED");
+        }
+        if (core && meta && !cancelled) setLoading(false); // we have enough to show the app now
+      } catch { /* no snapshot yet — first run */ }
+
+      // 2) ESSENTIALS: the two things Home needs. Await only these before first paint on a cold start.
+      try {
+        const [d, st] = await Promise.all([
           getDashboard(supabase),
           getSettings(supabase),
-          getActivities(supabase),
-          getSessionsForDate(supabase, todayISO),
-          getCourseProgress(supabase),
-          getActivityBreakdown(supabase),
-          getAchievements(supabase),
-          getNextActions(supabase),
-          listLectures(supabase, { from: todayISO, to: todayISO }),
-          getAttendanceStats(supabase, { weekStart: wkStartISO, today: todayISO }),
-          getWeeklyPlan(supabase, weekStartOf(todayISO)),
         ]);
         if (cancelled) return;
-        setSyllabus(syl);
         setDash(d);
         setSettings(st);
-        setActivities(acts);
-        setDateSessions(ts);
-        setCourseProgress(cp);
-        setActivityBreakdown(ab);
-        setAchievements(ac);
-        setNextActions(na);
-        setDateLectures(ls);
-        setAttendanceStats(as_);
-        setWeekPlan(wp);
-        // apply saved preferences
-        const sysDark =
-          typeof window !== "undefined" &&
-          window.matchMedia?.("(prefers-color-scheme: dark)").matches;
+        const sysDark = typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches;
         setThemeName(st.theme === "LIGHT" ? "light" : st.theme === "DARK" ? "dark" : sysDark ? "dark" : "light");
         setReduced(
           st.motion === "REDUCED" ||
-            (typeof window !== "undefined" &&
-              !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches),
+            (typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches),
         );
-        void saveSnapshot("core", { syl, d, ts, cp, ab, ac, na, ls, as_, wp });
-        void saveSnapshot("meta", { st, acts });
-        setPending(await outboxCount());
+        setLoading(false); // cold start: show the app as soon as the dashboard is ready
       } catch (e) {
         console.error(e);
-        // offline / network failure — render from the last cached snapshot
-        try {
-          const core = await loadSnapshot<{ syl: Syllabus; d: Dash; ts: DaySession[]; cp: CourseProgress; ab: ActivityBreakdown; ac: Achievements; na?: NextAction[]; ls?: LectureRow[]; as_?: AttendanceStats; wp?: PlanItem[] }>("core");
-          const meta = await loadSnapshot<{ st: Settings; acts: Activity[] }>("meta");
-          if (core && !cancelled) {
-            setSyllabus(core.syl); setDash(core.d); setDateSessions(core.ts);
-            setCourseProgress(core.cp); setActivityBreakdown(core.ab); setAchievements(core.ac);
-            if (core.na) setNextActions(core.na);
-            if (core.ls) setDateLectures(core.ls);
-            if (core.as_) setAttendanceStats(core.as_);
-            if (core.wp) setWeekPlan(core.wp);
-          }
-          if (meta && !cancelled) {
-            setSettings(meta.st); setActivities(meta.acts);
-            setThemeName(meta.st.theme === "LIGHT" ? "light" : "dark");
-          }
-          if (!cancelled) setPending(await outboxCount());
-        } catch (e2) {
-          console.error(e2);
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setLoading(false); // never leave the user stuck on the splash
       }
+
+      // 3) BACKGROUND: everything else streams in without blocking the UI.
+      (async () => {
+        try {
+          const [syl, acts, ts, cp, ab, ac, na, ls, as_, wp] = await Promise.all([
+            getSyllabus(supabase),
+            getActivities(supabase),
+            getSessionsForDate(supabase, todayISO),
+            getCourseProgress(supabase),
+            getActivityBreakdown(supabase),
+            getAchievements(supabase),
+            getNextActions(supabase),
+            listLectures(supabase, { from: todayISO, to: todayISO }),
+            getAttendanceStats(supabase, { weekStart: wkStartISO, today: todayISO }),
+            getWeeklyPlan(supabase, weekStartOf(todayISO)),
+          ]);
+          if (cancelled) return;
+          setSyllabus(syl);
+          setActivities(acts);
+          setDateSessions(ts);
+          setCourseProgress(cp);
+          setActivityBreakdown(ab);
+          setAchievements(ac);
+          setNextActions(na);
+          setDateLectures(ls);
+          setAttendanceStats(as_);
+          setWeekPlan(wp);
+          // refresh caches with the freshest data
+          const dNow = await getDashboard(supabase);
+          const stNow = await getSettings(supabase);
+          if (cancelled) return;
+          setDash(dNow);
+          void saveSnapshot("core", { syl, d: dNow, ts, cp, ab, ac, na, ls, as_, wp });
+          void saveSnapshot("meta", { st: stNow, acts });
+          setPending(await outboxCount());
+        } catch (e) {
+          console.error(e);
+        }
+      })();
     })();
     return () => {
       cancelled = true;
