@@ -144,10 +144,16 @@ export async function getAttendanceStats(supabase: Client, opts: { weekStart: st
   const today = opts.today;
   const days: AttendanceStats["week_series"] = [];
   const dayLabels = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const toLocalISO = (dt: Date) => {
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, "0");
+    const day = String(dt.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  };
   for (let i = 0; i < 7; i++) {
     const d = new Date(weekStart);
     d.setDate(weekStart.getDate() + i);
-    const iso = d.toISOString().slice(0, 10);
+    const iso = toLocalISO(d);
     const dayLectures = lectures.filter((l) => l.date === iso);
     days.push({
       label: dayLabels[i], date: iso,

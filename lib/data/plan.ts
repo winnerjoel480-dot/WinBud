@@ -21,18 +21,26 @@ async function ensureUser(supabase: Client) {
   return user;
 }
 
+// Local YYYY-MM-DD (no UTC drift)
+function localISO(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 // Sunday of the week containing `date` (YYYY-MM-DD)
 export function weekStartOf(date: string): string {
   const d = new Date(date + "T00:00:00");
   const dow = d.getDay(); // 0..6 (Sun=0)
   d.setDate(d.getDate() - dow);
-  return d.toISOString().slice(0, 10);
+  return localISO(d);
 }
 
 export function addDaysISO(date: string, days: number): string {
   const d = new Date(date + "T00:00:00");
   d.setDate(d.getDate() + days);
-  return d.toISOString().slice(0, 10);
+  return localISO(d);
 }
 
 export async function getWeeklyPlan(supabase: Client, weekStart: string): Promise<PlanItem[]> {
