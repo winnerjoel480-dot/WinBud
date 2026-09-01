@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 
 interface ImportTopic { title: string; lecturer?: string | null }
 interface ImportCourse { name: string; topics: ImportTopic[] }
-interface ImportBody { semester_name?: string; courses?: ImportCourse[] }
+interface ImportBody { semester_name?: string; courses?: ImportCourse[]; mode?: "replace" | "append" }
 
 export async function POST(request: Request) {
   const supabase = await createClient();
@@ -16,13 +16,29 @@ export async function POST(request: Request) {
   let body: ImportBody = {};
   try { body = (await request.json()) as ImportBody; } catch { /* empty */ }
 
-  const name = (body.semester_name ?? "").trim();
+  const mode = body.mode === "append" ? "append" : "replace";
   const courses = Array.isArray(body.courses) ? body.courses : [];
-  if (!name) return NextResponse.json({ error: "semester_name is required" }, { status: 400 });
   if (courses.length === 0) return NextResponse.json({ error: "at least one course is required" }, { status: 400 });
 
-  // Pass through to the SQL RPC — all validation and writing lives there
-  // so RLS + accuracy constraints stay authoritative.
+  if (mode === "append") {
+    // Merge into the active semester — no new semester, existing study kept.
+    // Cast because append_user_syllabus was added after the generated DB types.
+    const { data, error } = await (supabase.rpc as unknown as (
+      fn: string, args: Record<string, unknown>,
+    ) => Promise<{ data: unknown; error: { message?: string } | null }>)("append_user_syllabus", {
+      p_courses: courses,
+    });
+    if (error) {
+      console.error("append_user_syllabus", error);
+      return NextResponse.json({ error: error.message ?? "Add failed" }, { status: 400 });
+    }
+    return NextResponse.json({ result: data, mode });
+  }
+
+  // Replace mode — creates a fresh active semester (old one archived).
+  const name = (body.semester_name ?? "").trim();
+  if (!name) return NextResponse.json({ error: "semester_name is required" }, { status: 400 });
+
   const { data, error } = await supabase.rpc("import_user_syllabus", {
     p_semester_name: name,
     p_courses: courses as unknown as never,
@@ -33,5 +49,5 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: error.message ?? "Import failed" }, { status: 400 });
   }
 
-  return NextResponse.json({ result: data });
+  return NextResponse.json({ result: data, mode });
 }

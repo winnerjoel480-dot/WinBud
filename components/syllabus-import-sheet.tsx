@@ -26,9 +26,10 @@ export default function SyllabusImportSheet({
   const [text, setText] = useState("");
   const [extracted, setExtracted] = useState<Extracted | null>(null);
   const [name, setName] = useState("");
+  const [mode, setMode] = useState<"append" | "replace">("append");
   const [openCourses, setOpenCourses] = useState<Record<number, boolean>>({});
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [result, setResult] = useState<{ courses_created: number; topics_created: number } | null>(null);
+  const [result, setResult] = useState<{ courses_created?: number; topics_created?: number; courses_matched?: number; topics_skipped?: number } | null>(null);
 
   const totals = useMemo(() => {
     if (!extracted) return { courses: 0, topics: 0 };
@@ -71,7 +72,11 @@ export default function SyllabusImportSheet({
       const resp = await fetch("/api/syllabus/import", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ semester_name: name.trim(), courses: extracted.courses }),
+        body: JSON.stringify({
+          mode,
+          semester_name: mode === "replace" ? name.trim() : undefined,
+          courses: extracted.courses,
+        }),
       });
       const json = await resp.json();
       if (!resp.ok) {
@@ -107,7 +112,7 @@ export default function SyllabusImportSheet({
         <p style={{ color: t.muted, fontSize: 13, marginBottom: 16 }}>
           {phase === "paste" && "Paste your syllabus text — from a PDF, Word doc, or webpage. Claude will extract the structure and you'll preview before anything changes."}
           {phase === "extracting" && "Reading through your syllabus…"}
-          {phase === "preview" && "Here's what Claude extracted. Review carefully — you can edit the semester name below."}
+          {phase === "preview" && "Here's what Claude extracted. Choose whether to add these to your current syllabus or start fresh."}
           {phase === "importing" && "Setting up your new syllabus…"}
           {phase === "done" && "All set. Refreshing your syllabus…"}
           {phase === "error" && "Something didn't go through."}
@@ -138,9 +143,36 @@ export default function SyllabusImportSheet({
 
         {phase === "preview" && extracted && (
           <>
+            {/* Mode chooser */}
+            <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+              <button className="wb-tap" onClick={() => setMode("append")}
+                style={{ flex: 1, padding: "12px 10px", borderRadius: 12, cursor: "pointer", textAlign: "left",
+                  background: mode === "append" ? `${t.primary}18` : t.surface2,
+                  border: `1.5px solid ${mode === "append" ? t.primary : t.border}`, color: t.text }}>
+                <div style={{ fontWeight: 800, fontSize: 13, color: mode === "append" ? t.primary : t.text }}>Add to current</div>
+                <div style={{ fontSize: 11, color: t.muted, marginTop: 2 }}>Keep everything, merge these in</div>
+              </button>
+              <button className="wb-tap" onClick={() => setMode("replace")}
+                style={{ flex: 1, padding: "12px 10px", borderRadius: 12, cursor: "pointer", textAlign: "left",
+                  background: mode === "replace" ? `${t.warning}18` : t.surface2,
+                  border: `1.5px solid ${mode === "replace" ? t.warning : t.border}`, color: t.text }}>
+                <div style={{ fontWeight: 800, fontSize: 13, color: mode === "replace" ? t.warning : t.text }}>Replace</div>
+                <div style={{ fontSize: 11, color: t.muted, marginTop: 2 }}>Start a fresh semester</div>
+              </button>
+            </div>
+
             <div style={{ ...card, marginBottom: 12 }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: t.muted, letterSpacing: 0.3, marginBottom: 6 }}>SEMESTER NAME</div>
-              <input value={name} onChange={(e) => setName(e.target.value)} style={{ width: "100%", padding: 10, borderRadius: 10, background: t.surface2, color: t.text, border: `1px solid ${t.border}`, fontSize: 14, fontFamily: "inherit", fontWeight: 700 }} />
+              {mode === "replace" && (
+                <>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: t.muted, letterSpacing: 0.3, marginBottom: 6 }}>NEW SEMESTER NAME</div>
+                  <input value={name} onChange={(e) => setName(e.target.value)} style={{ width: "100%", padding: 10, borderRadius: 10, background: t.surface2, color: t.text, border: `1px solid ${t.border}`, fontSize: 14, fontFamily: "inherit", fontWeight: 700 }} />
+                </>
+              )}
+              {mode === "append" && (
+                <div style={{ fontSize: 13, color: t.text, lineHeight: 1.5 }}>
+                  These will be <b>added to your active semester</b>. Courses that already exist (matched by name, e.g. <b>MED 401</b>) get the new topics appended; duplicate topics are skipped automatically.
+                </div>
+              )}
               <div style={{ display: "flex", gap: 16, marginTop: 12, fontSize: 13 }}>
                 <div><span style={{ color: t.primary, fontWeight: 800 }}>{totals.courses}</span> <span style={{ color: t.muted }}>courses</span></div>
                 <div><span style={{ color: t.growth, fontWeight: 800 }}>{totals.topics}</span> <span style={{ color: t.muted }}>topics</span></div>
@@ -170,15 +202,17 @@ export default function SyllabusImportSheet({
               ))}
             </div>
 
-            <div style={{ background: `${t.warning}14`, border: `1px solid ${t.warning}44`, borderRadius: 12, padding: 12, marginBottom: 12, display: "flex", gap: 10, alignItems: "flex-start" }}>
-              <AlertTriangle size={16} style={{ color: t.warning, flexShrink: 0, marginTop: 2 }} />
-              <div style={{ fontSize: 12, color: t.text, lineHeight: 1.5 }}>
-                This becomes your active syllabus. Your current syllabus is kept as an archive with all past study intact — nothing is deleted.
+            {mode === "replace" && (
+              <div style={{ background: `${t.warning}14`, border: `1px solid ${t.warning}44`, borderRadius: 12, padding: 12, marginBottom: 12, display: "flex", gap: 10, alignItems: "flex-start" }}>
+                <AlertTriangle size={16} style={{ color: t.warning, flexShrink: 0, marginTop: 2 }} />
+                <div style={{ fontSize: 12, color: t.text, lineHeight: 1.5 }}>
+                  This starts a new active semester. Your current one is archived with all past study intact — nothing is deleted — but its courses won&apos;t show alongside these.
+                </div>
               </div>
-            </div>
+            )}
 
-            <button className="wb-tap" onClick={commit} disabled={!name.trim()} style={{ ...btnPrimary, marginBottom: 8 }}>
-              <Check size={16} /> Import this syllabus
+            <button className="wb-tap" onClick={commit} disabled={mode === "replace" && !name.trim()} style={{ ...btnPrimary, marginBottom: 8 }}>
+              <Check size={16} /> {mode === "append" ? "Add to my syllabus" : "Import as new semester"}
             </button>
             <button className="wb-tap" onClick={() => setPhase("paste")} style={btnGhost}>Back to paste</button>
           </>
@@ -195,9 +229,18 @@ export default function SyllabusImportSheet({
             <div style={{ background: `${t.success}22`, color: t.success, width: 56, height: 56, borderRadius: "50%", display: "grid", placeItems: "center", margin: "0 auto 12px" }}>
               <Check size={28} />
             </div>
-            <div style={{ fontWeight: 800, fontSize: 16 }}>Syllabus imported</div>
+            <div style={{ fontWeight: 800, fontSize: 16 }}>{mode === "append" ? "Added to your syllabus" : "Syllabus imported"}</div>
             <div style={{ color: t.muted, fontSize: 13, marginTop: 4 }}>
-              {result.courses_created} courses · {result.topics_created} topics
+              {mode === "append" ? (
+                <>
+                  {(result.topics_created ?? 0)} new topic{(result.topics_created ?? 0) === 1 ? "" : "s"}
+                  {(result.courses_created ?? 0) > 0 && <> · {result.courses_created} new course{result.courses_created === 1 ? "" : "s"}</>}
+                  {(result.courses_matched ?? 0) > 0 && <> · {result.courses_matched} updated</>}
+                  {(result.topics_skipped ?? 0) > 0 && <><br />{result.topics_skipped} duplicate{result.topics_skipped === 1 ? "" : "s"} skipped</>}
+                </>
+              ) : (
+                <>{result.courses_created} courses · {result.topics_created} topics</>
+              )}
             </div>
           </div>
         )}
