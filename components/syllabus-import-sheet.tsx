@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { X, Loader2, Sparkles, ChevronRight, ChevronDown, Check, AlertTriangle } from "lucide-react";
+import { X, Loader2, Sparkles, ChevronRight, ChevronDown, Check, AlertTriangle, Upload } from "lucide-react";
 
 interface Theme {
   bg: string; surface: string; surface2: string; border: string;
@@ -39,14 +39,14 @@ export default function SyllabusImportSheet({
     };
   }, [extracted]);
 
-  async function extract() {
+  async function extract(payload?: { pdf?: string; fileName?: string }) {
     setPhase("extracting");
     setErrorMsg(null);
     try {
       const resp = await fetch("/api/syllabus/extract", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify(payload?.pdf ? { pdf: payload.pdf } : { text }),
       });
       const json = await resp.json();
       if (!resp.ok) {
@@ -60,6 +60,39 @@ export default function SyllabusImportSheet({
       setPhase("preview");
     } catch {
       setErrorMsg("Couldn't reach the extraction service.");
+      setPhase("error");
+    }
+  }
+
+  async function onPickPdf(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // allow re-selecting the same file
+    if (!file) return;
+    if (file.type !== "application/pdf") {
+      setErrorMsg("Please choose a PDF file.");
+      setPhase("error");
+      return;
+    }
+    if (file.size > 3 * 1024 * 1024) {
+      setErrorMsg("That PDF is larger than 3MB. Try compressing it, or paste the text instead.");
+      setPhase("error");
+      return;
+    }
+    setPhase("extracting");
+    try {
+      const b64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const res = String(reader.result);
+          const comma = res.indexOf(",");
+          resolve(comma >= 0 ? res.slice(comma + 1) : res);
+        };
+        reader.onerror = () => reject(new Error("read failed"));
+        reader.readAsDataURL(file);
+      });
+      await extract({ pdf: b64, fileName: file.name });
+    } catch {
+      setErrorMsg("Couldn't read that PDF. Please try again.");
       setPhase("error");
     }
   }
@@ -110,7 +143,7 @@ export default function SyllabusImportSheet({
           <button aria-label="Close" onClick={onClose} className="wb-tap" style={{ background: t.surface2, border: `1px solid ${t.border}`, color: t.text, borderRadius: 10, padding: 8, cursor: "pointer" }}><X size={18} /></button>
         </div>
         <p style={{ color: t.muted, fontSize: 13, marginBottom: 16 }}>
-          {phase === "paste" && "Paste your syllabus text — from a PDF, Word doc, or webpage. Claude will extract the structure and you'll preview before anything changes."}
+          {phase === "paste" && "Upload your syllabus or posting schedule as a PDF, or paste the text. Claude extracts the structure and you preview before anything changes."}
           {phase === "extracting" && "Reading through your syllabus…"}
           {phase === "preview" && "Here's what Claude extracted. Choose whether to add these to your current syllabus or start fresh."}
           {phase === "importing" && "Setting up your new syllabus…"}
@@ -120,8 +153,29 @@ export default function SyllabusImportSheet({
 
         {phase === "paste" && (
           <>
+            {/* Primary: upload PDF */}
+            <label className="wb-tap" style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8,
+              padding: "26px 16px", borderRadius: 14, border: `2px dashed ${t.primary}66`, background: `${t.primary}0d`,
+              cursor: "pointer", marginBottom: 14, textAlign: "center" }}>
+              <div style={{ width: 46, height: 46, borderRadius: 12, background: `${t.primary}22`, display: "grid", placeItems: "center" }}>
+                <Upload size={22} style={{ color: t.primary }} />
+              </div>
+              <div style={{ fontWeight: 800, fontSize: 15 }}>Upload a PDF</div>
+              <div style={{ fontSize: 12, color: t.muted, lineHeight: 1.4 }}>
+                Attach your posting or lecture schedule.<br />Claude reads it directly — scans work too. (max 3MB)
+              </div>
+              <input type="file" accept="application/pdf" onChange={onPickPdf} style={{ display: "none" }} />
+            </label>
+
+            {/* Divider */}
+            <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0 14px" }}>
+              <div style={{ flex: 1, height: 1, background: t.border }} />
+              <span style={{ fontSize: 11, color: t.muted, fontWeight: 700 }}>OR PASTE TEXT</span>
+              <div style={{ flex: 1, height: 1, background: t.border }} />
+            </div>
+
             <textarea
-              value={text} onChange={(e) => setText(e.target.value)} rows={10}
+              value={text} onChange={(e) => setText(e.target.value)} rows={7}
               placeholder="Paste your full syllabus text here…"
               style={{ width: "100%", padding: 12, borderRadius: 12, background: t.surface2, color: t.text,
                 border: `1px solid ${t.border}`, fontSize: 13, fontFamily: "inherit", resize: "vertical", marginBottom: 8 }}
@@ -129,8 +183,8 @@ export default function SyllabusImportSheet({
             <div style={{ fontSize: 12, color: t.muted, marginBottom: 12 }}>
               {text.length.toLocaleString()} characters {text.length > 120_000 ? " · too long, try one semester at a time" : ""}
             </div>
-            <button className="wb-tap" onClick={extract} disabled={!text.trim() || text.length > 120_000} style={btnPrimary}>
-              <Sparkles size={16} /> Extract with AI
+            <button className="wb-tap" onClick={() => extract()} disabled={!text.trim() || text.length > 120_000} style={text.trim() ? btnPrimary : btnGhost}>
+              <Sparkles size={16} /> Extract from text
             </button>
           </>
         )}
@@ -138,6 +192,7 @@ export default function SyllabusImportSheet({
         {phase === "extracting" && (
           <div style={{ textAlign: "center", padding: 30 }}>
             <Loader2 size={30} style={{ animation: "wbSpin 1s linear infinite", color: t.primary }} />
+            <div style={{ marginTop: 12, color: t.muted, fontSize: 13 }}>Reading your syllabus…</div>
           </div>
         )}
 

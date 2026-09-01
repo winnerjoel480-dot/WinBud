@@ -12,7 +12,7 @@ const MAX_TOKENS = 8_000;
 
 const SYSTEM_PROMPT = `You extract a medical school syllabus into structured JSON.
 
-The user will paste raw syllabus text (from a PDF, Word doc, webpage, etc.). Return the structure exactly as it appears in the source.
+The user will provide raw syllabus text or a PDF (which may be a scanned posting/lecture schedule with tables of dates, course codes, topics, and lecturers). Return the structure exactly as it appears in the source.
 
 Rules:
 - Return ONLY a JSON object. No prose, no code fences, no commentary.
@@ -20,14 +20,16 @@ Rules:
 - Do NOT invent topics, lecturers, or course names that are not present.
 - If a lecturer is not specified for a topic, set lecturer to null.
 - Preserve source ordering for both courses and topics.
-- Ignore purely administrative content (attendance rules, assessment rubrics, exam dates) — keep only teaching topics.
+- Group topics by course. If the schedule uses course codes (e.g. "MED 401", "SUG 401"), use the code as the course name. If rows only have a subject with no code, use the subject as the course name.
+- Ignore purely administrative rows (e.g. "Introduction to CMD", "Hospital Tour", "Overview of Posting", "Missed lecture", "End of Posting Examination", distribution lists, venue notes) — keep only real teaching topics.
+- If the same topic appears twice, include it once.
 
 Return this exact shape:
 {
-  "semester_name": "string — the overall course-set name (e.g., 'MED400 Pathology & Pharmacology I')",
+  "semester_name": "string — the overall course-set name (e.g., 'Introduction to Clinical Clerkship')",
   "courses": [
     {
-      "name": "string — subject name (e.g., 'Histopathology')",
+      "name": "string — course code or subject (e.g., 'MED 401')",
       "topics": [
         {"title": "string — exact topic title from source", "lecturer": "string or null"}
       ]
@@ -83,15 +85,34 @@ export async function POST(request: Request) {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
 
-  let body: { text?: string } = {};
+  let body: { text?: string; pdf?: string } = {};
   try { body = await request.json(); } catch { /* empty */ }
   const text = (body.text ?? "").trim();
-  if (!text) return NextResponse.json({ error: "No syllabus text provided" }, { status: 400 });
-  if (text.length > MAX_INPUT_CHARS) {
+  const pdf = (body.pdf ?? "").trim();
+
+  if (!text && !pdf) return NextResponse.json({ error: "No syllabus text or PDF provided" }, { status: 400 });
+  if (text && text.length > MAX_INPUT_CHARS) {
     return NextResponse.json(
       { error: `Text too long (${text.length} chars, max ${MAX_INPUT_CHARS}). Try importing one semester at a time.` },
       { status: 400 },
     );
+  }
+  // Vercel serverless body limit is ~4.5MB; a 3MB PDF is ~4.1MB as base64.
+  if (pdf && pdf.length > 4_200_000) {
+    return NextResponse.json({ error: "PDF is too large (max ~3MB). Compress it or paste the text instead." }, { status: 400 });
+  }
+
+  // Build the user message: a PDF document block, a text block, or both.
+  const userContent: unknown[] = [];
+  if (pdf) {
+    userContent.push({
+      type: "document",
+      source: { type: "base64", media_type: "application/pdf", data: pdf },
+    });
+    userContent.push({ type: "text", text: "Extract the syllabus from the attached PDF into the required JSON shape." });
+  }
+  if (text) {
+    userContent.push({ type: "text", text });
   }
 
   let raw: string;
@@ -107,7 +128,7 @@ export async function POST(request: Request) {
         model: MODEL,
         max_tokens: MAX_TOKENS,
         system: SYSTEM_PROMPT,
-        messages: [{ role: "user", content: text }],
+        messages: [{ role: "user", content: userContent }],
       }),
     });
     if (!resp.ok) {
