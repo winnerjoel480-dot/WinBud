@@ -1489,12 +1489,8 @@ function SettingsSheet({ t, card, settings, themeName, setThemeName, reduced, se
 
         <div style={{ ...card, marginBottom: 12 }}>
           <div style={{ fontSize: 11, fontWeight: 700, color: t.muted, letterSpacing: 0.3, marginBottom: 8 }}>SYLLABUS</div>
-          <button className="wb-tap" onClick={onImportSyllabus} style={{ width: "100%", padding: 12, borderRadius: 10, background: t.surface2, color: t.text, border: `1px solid ${t.border}`, fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 14 }}>
-            <span>Import a syllabus</span>
-            <ChevronRight size={16} style={{ color: t.muted }} />
-          </button>
-          <div style={{ fontSize: 12, color: t.muted, marginTop: 8, lineHeight: 1.5 }}>
-            Replace the active syllabus with one from a PDF, Word doc, or webpage. Your current syllabus is kept as an archive.
+          <div style={{ fontSize: 13, color: t.text, lineHeight: 1.5 }}>
+            Your syllabus is managed for you. When a new posting or course schedule is released, send the PDF and it&apos;ll be added to your active semester.
           </div>
         </div>
 
